@@ -1,0 +1,2509 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#0E1116">
+<title>Side Quests</title>
+
+<!-- PWA -->
+<link rel="manifest" href="manifest.json">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Side Quests">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" crossorigin="anonymous">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js" crossorigin="anonymous"></script>
+<link rel="stylesheet" href="styles.css">
+
+</head>
+<body>
+<div id="app"></div>
+<div id="toast"></div>
+<div id="modal-root"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous"></script>
+<script>
+"use strict";
+(function(){
+/* ============================================================
+   0 · storage (localStorage with in-memory fallback)
+   ============================================================ */
+var mem={};
+var store={
+  get:function(k){try{var v=localStorage.getItem(k);return v==null?null:v}catch(e){return mem[k]==null?null:mem[k]}},
+  set:function(k,v){try{localStorage.setItem(k,v)}catch(e){mem[k]=v}},
+  del:function(k){try{localStorage.removeItem(k)}catch(e){delete mem[k]}}
+};
+var DB_KEY="sq_accounts_v1", SESS_KEY="sq_session_v1", GROUPS_KEY="sq_groups_v1";
+function loadAccounts(){try{return JSON.parse(store.get(DB_KEY)||"{}")}catch(e){return {}}}
+function saveAccounts(a){store.set(DB_KEY,JSON.stringify(a))}
+function loadGroups(){try{return JSON.parse(store.get(GROUPS_KEY)||"{}")}catch(e){return {}}}
+function saveGroups(g){store.set(GROUPS_KEY,JSON.stringify(g))}
+function genGroupCode(){
+  var chars="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no ambiguous 0/O 1/I
+  var s=""; for(var i=0;i<6;i++)s+=chars[Math.floor(Math.random()*chars.length)];
+  return s;
+}
+function createGroup(name,isPublic){
+  var groups=loadGroups(), code=genGroupCode();
+  while(groups[code])code=genGroupCode();
+  var g={code:code,name:name,owner:state.user.email,members:[state.user.email],public:!!isPublic,createdAt:Date.now()};
+  groups[code]=g; saveGroups(groups);
+  if(!state.user.groups)state.user.groups=[];
+  state.user.groups.push(code);
+  persist();
+  return g;
+}
+function joinGroup(code){
+  code=(code||"").trim().toUpperCase();
+  var groups=loadGroups(), g=groups[code];
+  if(!g)return null;
+  if(g.members.indexOf(state.user.email)<0)g.members.push(state.user.email);
+  groups[code]=g; saveGroups(groups);
+  if(!state.user.groups)state.user.groups=[];
+  if(state.user.groups.indexOf(code)<0)state.user.groups.push(code);
+  persist();
+  return g;
+}
+function leaveGroup(code){
+  var groups=loadGroups(), g=groups[code];
+  if(g){
+    g.members=g.members.filter(function(e){return e!==state.user.email});
+    if(g.members.length===0)delete groups[code]; else groups[code]=g;
+    saveGroups(groups);
+  }
+  state.user.groups=(state.user.groups||[]).filter(function(c){return c!==code});
+  persist();
+}
+function myGroups(){
+  var groups=loadGroups();
+  return (state.user.groups||[]).map(function(c){return groups[c]}).filter(Boolean);
+}
+
+/* ============================================================
+   1 · i18n
+   ============================================================ */
+var I18N={
+ de:{
+  tagline:"Kleine Quests im echten Leben. XP sammeln, aufsteigen, Abzeichen holen.",
+  login:"Anmelden", register:"Registrieren", name:"Name", email:"E-Mail", pw:"Passwort",
+  createAcc:"Konto erstellen", noAcc:"Noch kein Konto?", haveAcc:"Schon ein Konto?",
+  errAll:"Bitte alle Felder ausfüllen.", errEmail:"Diese E-Mail ist schon registriert.",
+  errNoUser:"Kein Konto mit diesen Daten gefunden.", errPw:"Passwort muss mind. 4 Zeichen haben.",
+  welcome:"Willkommen", 
+  t_quests:"Quests", t_board:"Erstellen", t_shop:"Shop", t_events:"Events", t_groups:"Gruppen", t_rank:"Rangliste", t_profile:"Profil",
+  nearby:"In deiner Nähe", nearbySub:"Quests · nach Entfernung",
+  all:"Alle", refresh:"Neu laden", swipeView:"Swipe-Modus", gridView:"Liste",
+  accept:"Annehmen", complete:"Abschließen", drop:"Verwerfen", active:"Aktiv",
+  proLock:"Pro-Quest", proLockSub:"Legendäre Quests gibt es mit Side Quests Pro.",
+  unlock:"Pro holen",
+  away:"entfernt", xp:"XP",
+  createTitle:"Eigene Quest", createSub:"Erstelle eine Aufgabe für dich und andere.",
+  qtitle:"Titel", qtitlePh:"z. B. Sprich eine fremde Person an",
+  qdesc:"Beschreibung", qdescPh:"Worum geht es?",
+  qcat:"Kategorie", qrar:"Seltenheit & XP", qdist:"Entfernung (m)",
+  save:"Quest speichern", saved:"Quest erstellt",
+  freeLimit:"Kostenlos kannst du 3 eigene Quests erstellen. Mit Pro unbegrenzt.",
+  myQuests:"Deine Quests", noMine:"Noch keine eigenen Quests.",
+  rankTitle:"Rangliste", rankSub:"Diese Woche · nach XP",
+  searchPeople:"Leute suchen …", follow:"Folgen", following:"Folgt", you:"Du",
+  lvl:"Level", nextLvl:"bis Level", 
+  stats_done:"Erledigt", stats_badges:"Abzeichen", stats_follow:"Folgt",
+  badges:"Abzeichen", history:"Verlauf", noHistory:"Noch nichts abgeschlossen. Zieh los!",
+  proTitle:"Side Quests Pro", proText:"Legendäre Quests, exklusive Themes, unbegrenzt eigene Quests und mehr.",
+  proActive:"Pro aktiv", proActiveText:"Danke! Alle Pro-Funktionen sind freigeschaltet.",
+  goPro:"Pro holen", managePro:"Abo verwalten",
+  choosePlan:"Wähle deinen Plan", monthly:"Monatlich", yearly:"Jährlich", save2:"2 Monate gratis",
+  buyNow:"Jetzt freischalten", demoPay:"Demo – es wird nichts abgebucht.",
+  proThanks:"Willkommen bei Pro! 🎉",
+  proF1:"Legendäre Quests (200 XP)", proF2:"Unbegrenzt eigene Quests", proF3:"Exklusive Themes & goldenes Profil",
+  proF4:"Pro-Abzeichen", proF5:"Keine Werbung, früher Zugang", proF6:"Exklusive Pro-Pets", proF7:"10% Rabatt auf den ganzen Shop",
+  cancelPro:"Pro kündigen", proCancelled:"Pro gekündigt.",
+  settings:"Einstellungen", settingsSub:"Konto, Aussehen und mehr.",
+  grp_general:"Allgemein", grp_notif:"Benachrichtigungen", grp_privacy:"Privatsphäre", grp_account:"Konto",
+  s_lang:"Sprache", s_theme:"Design", s_theme_d:"Dunkel", s_theme_l:"Hell",
+  s_haptic:"Vibration", s_haptic_s:"Beim Abschließen von Quests",
+  s_unit:"Entfernung", s_unit_m:"Meter", s_unit_i:"Meilen",
+  s_reduce:"Weniger Animationen",
+  n_daily:"Tägliche Erinnerung", n_daily_s:"Erinnere mich an offene Quests",
+  n_near:"Neue Quests in der Nähe", n_social:"Follower & Aktivität",
+  p_public:"Öffentliches Profil", p_public_s:"In der Rangliste sichtbar",
+  p_loc:"Standort teilen", p_loc_s:"Für Quests in deiner Nähe",
+  locTitle:"Dein Standort", locBtn:"Standort anzeigen", locating:"Suche Standort …",
+  locDenied:"Standortzugriff verweigert.", locNoSupport:"Standort wird von diesem Gerät nicht unterstützt.", youAreHere:"Du bist hier",
+  verifySub:"Mach ein Foto oder lade eins hoch, um die Quest zu bestätigen.",
+  takePhoto:"Foto aufnehmen", uploadPhoto:"Aus Galerie",
+  aiCheck:"KI prüfen", aiAnalyzing:"KI analysiert das Bild …",
+  aiMatch:"Sieht passend aus!", aiNoMatch:"Kein klarer Zusammenhang erkannt",
+  aiError:"KI-Prüfung fehlgeschlagen.", aiHint:"Die KI erkennt Objekte im Bild und vergleicht sie mit der Quest-Kategorie. Die endgültige Entscheidung triffst du.",
+  finishQuest:"Quest abschließen", yourAnswer:"Deine Antwort", aiGuess:"KI-Vermutung",
+  qquestion:"Frage zur Bestätigung", qquestionPh:"z. B. Welche Pflanze ist das?", optional:"optional",
+  p_city:"Stadt", p_cityPh:"z. B. Berlin", p_interests:"Interessen (für bessere Vorschläge)",
+  a_name:"Name ändern", a_pro:"Side Quests Pro", a_logout:"Abmelden",
+  shopTitle:"Shop", shopSub:"Pets & Belohnungen", coinsLabel:"Münzen",
+  coinsHint:"Münzen bekommst du, wenn du Quests abschließt – je seltener die Quest, desto mehr.",
+  buyPet:"Kaufen", equip:"Ausrüsten", equipped:"Ausgerüstet", notEnoughCoins:"Nicht genug Münzen.", petBought:"Pet gekauft!",
+  itemsTitle:"Gegenstände", buyItem:"Kaufen", owned:"Besitzt", unlocked:"Freigeschaltet", itemBought:"Gekauft!",
+  s_theme_sunset:"Sonnenuntergang",
+  adLabel:"Anzeige", adCta:"Mehr erfahren", adDemoHint:"Nur eine Demo-Anzeige – mit Pro siehst du sowas nicht mehr.",
+  editProfile:"Profil bearbeiten", changePhoto:"Foto ändern", removePhoto:"Foto entfernen",
+  bio:"Bio", bioPh:"Erzähl etwas über dich …", profileUpdated:"Profil aktualisiert",
+  photoError:"Foto konnte nicht geladen werden.", settingsSaved:"Gespeichert",
+  groupsTitle:"Gruppen", createGroup:"Gruppe erstellen", joinGroup:"Gruppe beitreten",
+  joinGroupSub:"Gib den Einladungscode ein, den dir jemand geschickt hat.",
+  groupName:"Gruppenname", groupNamePh:"z. B. Büro-Crew", groupCode:"Code",
+  members:"Mitglieder", noGroups:"Noch in keiner Gruppe.",
+  groupCreated:"Gruppe erstellt", groupJoined:"Gruppe beigetreten", groupNotFound:"Keine Gruppe mit diesem Code gefunden.",
+  leaveGroup:"Verlassen", joinShort:"Beitreten",
+  groupsSub:"Trete Gruppen bei oder erstelle deine eigene", myGroupsTitle:"Deine Gruppen",
+  discoverGroups:"Gruppen entdecken", noPublicGroups:"Gerade keine öffentlichen Gruppen.",
+  groupVisibility:"Sichtbarkeit", groupPublic:"Öffentlich", groupPrivate:"Privat (nur mit Code)",
+  eventsTitle:"Events in deiner Nähe", eventsSub:"Lokale Veranstaltungen · Demo",
+  a_delete:"Konto löschen", a_delete_s:"Alle Daten unwiderruflich löschen",
+  about:"Über · Version 2.0 · Demo",
+  newName:"Neuer Name", apply:"Übernehmen",
+  confirmLogout:"Wirklich abmelden?", confirmDelete:"Konto und alle Fortschritte löschen? Das lässt sich nicht rückgängig machen.",
+  cancel:"Abbrechen", yesDelete:"Löschen", accDeleted:"Konto gelöscht.",
+  levelUp:"Level aufgestiegen!", newBadge:"Neues Abzeichen!",
+  cat_mut:"Mut", cat_body:"Körper", cat_mind:"Kopf", cat_people:"Menschen", cat_make:"Schaffen", cat_world:"Welt",
+  rar_common:"Gewöhnlich", rar_uncommon:"Selten", rar_rare:"Rar", rar_epic:"Episch", rar_legendary:"Legendär",
+  streak:"Serie", days:"Tage",
+  achievements:"Erfolge", claim:"Einlösen", claimed:"Eingelöst", claimable:"einlösbar",
+  petsTitle:"Pets", themesTitle:"Designs", bannersTitle:"Profil-Banner", crestsTitle:"Wappen",
+  proDiscountPromo:"Mit Pro 10% Rabatt auf alles", proDiscountPromoSub:"Spare bei jedem Kauf im Shop – Pets, Designs, Banner & mehr.",
+  proDiscountActive:"Pro-Rabatt aktiv · −10%", proDiscountActiveSub:"Alle Preise unten sind bereits reduziert.",
+  buyCoins:"Münzen kaufen", buyCoinsSub:"Fülle dein Guthaben auf. 1 Münze = 1 Cent.",
+  customAmount:"Eigene Anzahl", coinsAdded:"Münzen gutgeschrieben",
+  deactivate:"Deaktivieren", active:"Aktiv",
+  confirmBuyTitle:"Kauf bestätigen", confirmBuyA:"Willst du ", confirmBuyB:" wirklich für ", confirmBuyC:" Münzen ausgeben?",
+  themeCardSub:"Farbschema für die ganze App.", bannerCardSub:"Hintergrund für dein Profil.", crestCardSub:"Emblem neben deinem Namen.",
+  pickAvatar:"Avatar wählen",
+  yourArea:"deiner Umgebung", eventsLive:"LIVE", eventsDaily:"täglich aktualisiert",
+  eventsEnableLoc:"Standort freigeben, um Events in deiner Nähe zu laden.",
+  eventsSearching:"Suche Events in deiner Nähe …", eventsUpdate:"Events aktualisieren", eventsUpdated:"Events aktualisiert",
+  imprint:"Impressum", contact:"Kontakt", imprintSub:"Angaben gemäß § 5 TMG.",
+  imprintResp:"Verantwortlich für den Inhalt dieser App.",
+  imprintDisclaimer:"Diese App ist ein Demo-Projekt. Alle Inhalte ohne Gewähr."
+ },
+ en:{
+  tagline:"Tiny real-world quests. Earn XP, level up, collect badges.",
+  login:"Log in", register:"Sign up", name:"Name", email:"Email", pw:"Password",
+  createAcc:"Create account", noAcc:"No account yet?", haveAcc:"Already have an account?",
+  errAll:"Please fill in every field.", errEmail:"That email is already registered.",
+  errNoUser:"No account found with those details.", errPw:"Password needs at least 4 characters.",
+  welcome:"Welcome",
+  t_quests:"Quests", t_board:"Create", t_shop:"Shop", t_events:"Events", t_groups:"Groups", t_rank:"Ranking", t_profile:"Profile",
+  nearby:"Near you", nearbySub:"Quests · by distance",
+  all:"All", refresh:"Reload", swipeView:"Swipe mode", gridView:"List",
+  accept:"Accept", complete:"Complete", drop:"Drop", active:"Active",
+  proLock:"Pro quest", proLockSub:"Legendary quests come with Side Quests Pro.",
+  unlock:"Get Pro",
+  away:"away", xp:"XP",
+  createTitle:"Your own quest", createSub:"Create a challenge for yourself and others.",
+  qtitle:"Title", qtitlePh:"e.g. Talk to a stranger",
+  qdesc:"Description", qdescPh:"What's it about?",
+  qcat:"Category", qrar:"Rarity & XP", qdist:"Distance (m)",
+  save:"Save quest", saved:"Quest created",
+  freeLimit:"Free plan allows 3 custom quests. Pro is unlimited.",
+  myQuests:"Your quests", noMine:"No custom quests yet.",
+  rankTitle:"Ranking", rankSub:"This week · by XP",
+  searchPeople:"Search people …", follow:"Follow", following:"Following", you:"You",
+  lvl:"Level", nextLvl:"to level",
+  stats_done:"Done", stats_badges:"Badges", stats_follow:"Following",
+  badges:"Badges", history:"History", noHistory:"Nothing completed yet. Get going!",
+  proTitle:"Side Quests Pro", proText:"Legendary quests, exclusive themes, unlimited custom quests and more.",
+  proActive:"Pro active", proActiveText:"Thanks! All Pro features are unlocked.",
+  goPro:"Get Pro", managePro:"Manage subscription",
+  choosePlan:"Choose your plan", monthly:"Monthly", yearly:"Yearly", save2:"2 months free",
+  buyNow:"Unlock now", demoPay:"Demo – nothing is charged.",
+  proThanks:"Welcome to Pro! 🎉",
+  proF1:"Legendary quests (200 XP)", proF2:"Unlimited custom quests", proF3:"Exclusive themes & gold profile",
+  proF4:"Pro badge", proF5:"No ads, early access", proF6:"Exclusive Pro pets", proF7:"10% off the whole shop",
+  cancelPro:"Cancel Pro", proCancelled:"Pro cancelled.",
+  settings:"Settings", settingsSub:"Account, appearance and more.",
+  grp_general:"General", grp_notif:"Notifications", grp_privacy:"Privacy", grp_account:"Account",
+  s_lang:"Language", s_theme:"Theme", s_theme_d:"Dark", s_theme_l:"Light",
+  s_haptic:"Haptics", s_haptic_s:"Vibrate when completing quests",
+  s_unit:"Distance", s_unit_m:"Meters", s_unit_i:"Miles",
+  s_reduce:"Reduce motion",
+  n_daily:"Daily reminder", n_daily_s:"Remind me about open quests",
+  n_near:"New quests nearby", n_social:"Followers & activity",
+  p_public:"Public profile", p_public_s:"Visible on the ranking",
+  p_loc:"Share location", p_loc_s:"For quests near you",
+  locTitle:"Your location", locBtn:"Show my location", locating:"Locating …",
+  locDenied:"Location access denied.", locNoSupport:"Location isn't supported on this device.", youAreHere:"You are here",
+  verifySub:"Take a photo or upload one to confirm the quest.",
+  takePhoto:"Take photo", uploadPhoto:"From gallery",
+  aiCheck:"Check with AI", aiAnalyzing:"AI is analyzing the photo …",
+  aiMatch:"Looks like a match!", aiNoMatch:"No clear match found",
+  aiError:"AI check failed.", aiHint:"The AI detects objects in the photo and compares them to the quest category. You make the final call.",
+  finishQuest:"Finish quest", yourAnswer:"Your answer", aiGuess:"AI guess",
+  qquestion:"Verification question", qquestionPh:"e.g. What plant is this?", optional:"optional",
+  p_city:"City", p_cityPh:"e.g. Berlin", p_interests:"Interests (for better suggestions)",
+  a_name:"Change name", a_pro:"Side Quests Pro", a_logout:"Log out",
+  shopTitle:"Shop", shopSub:"Pets & rewards", coinsLabel:"Coins",
+  coinsHint:"You earn coins by completing quests – rarer quests pay more.",
+  buyPet:"Buy", equip:"Equip", equipped:"Equipped", notEnoughCoins:"Not enough coins.", petBought:"Pet bought!",
+  itemsTitle:"Items", buyItem:"Buy", owned:"Owned", unlocked:"Unlocked", itemBought:"Bought!",
+  s_theme_sunset:"Sunset",
+  adLabel:"Ad", adCta:"Learn more", adDemoHint:"Just a demo ad – Pro removes these.",
+  editProfile:"Edit profile", changePhoto:"Change photo", removePhoto:"Remove photo",
+  bio:"Bio", bioPh:"Tell something about yourself …", profileUpdated:"Profile updated",
+  photoError:"Couldn't load photo.", settingsSaved:"Saved",
+  groupsTitle:"Groups", createGroup:"Create group", joinGroup:"Join group",
+  joinGroupSub:"Enter the invite code someone sent you.",
+  groupName:"Group name", groupNamePh:"e.g. Office crew", groupCode:"Code",
+  members:"members", noGroups:"Not in any group yet.",
+  groupCreated:"Group created", groupJoined:"Joined group", groupNotFound:"No group found with that code.",
+  leaveGroup:"Leave", joinShort:"Join",
+  groupsSub:"Join groups or create your own", myGroupsTitle:"Your groups",
+  discoverGroups:"Discover groups", noPublicGroups:"No public groups right now.",
+  groupVisibility:"Visibility", groupPublic:"Public", groupPrivate:"Private (code only)",
+  eventsTitle:"Events near you", eventsSub:"Local events · demo",
+  a_delete:"Delete account", a_delete_s:"Erase all data permanently",
+  about:"About · Version 2.0 · Demo",
+  newName:"New name", apply:"Apply",
+  confirmLogout:"Log out?", confirmDelete:"Delete your account and all progress? This can't be undone.",
+  cancel:"Cancel", yesDelete:"Delete", accDeleted:"Account deleted.",
+  levelUp:"Level up!", newBadge:"New badge!",
+  cat_mut:"Courage", cat_body:"Body", cat_mind:"Mind", cat_people:"People", cat_make:"Create", cat_world:"World",
+  rar_common:"Common", rar_uncommon:"Uncommon", rar_rare:"Rare", rar_epic:"Epic", rar_legendary:"Legendary",
+  streak:"Streak", days:"days",
+  achievements:"Achievements", claim:"Claim", claimed:"Claimed", claimable:"claimable",
+  petsTitle:"Pets", themesTitle:"Themes", bannersTitle:"Profile banners", crestsTitle:"Crests",
+  proDiscountPromo:"Get 10% off everything with Pro", proDiscountPromoSub:"Save on every shop purchase – pets, themes, banners & more.",
+  proDiscountActive:"Pro discount active · −10%", proDiscountActiveSub:"All prices below are already reduced.",
+  buyCoins:"Buy coins", buyCoinsSub:"Top up your balance. 1 coin = 1 cent.",
+  customAmount:"Custom amount", coinsAdded:"coins added",
+  deactivate:"Deactivate", active:"Active",
+  confirmBuyTitle:"Confirm purchase", confirmBuyA:"Do you really want to buy ", confirmBuyB:" for ", confirmBuyC:"?",
+  themeCardSub:"Colour scheme for the whole app.", bannerCardSub:"Background for your profile.", crestCardSub:"Emblem next to your name.",
+  pickAvatar:"Pick an avatar",
+  yourArea:"your area", eventsLive:"LIVE", eventsDaily:"updated daily",
+  eventsEnableLoc:"Share your location to load events near you.",
+  eventsSearching:"Searching events near you …", eventsUpdate:"Refresh events", eventsUpdated:"Events updated",
+  imprint:"Legal notice", contact:"Contact", imprintSub:"Legal information.",
+  imprintResp:"Responsible for the content of this app.",
+  imprintDisclaimer:"This app is a demo project. All content without warranty."
+ }
+};
+function t(k){var L=(state&&state.settings&&state.settings.lang)||"de";return (I18N[L]&&I18N[L][k])||I18N.de[k]||k}
+
+/* ============================================================
+   2 · static data
+   ============================================================ */
+var RARITY=[
+  {id:"common",   xp:10,  cssVar:"--r-common"},
+  {id:"uncommon", xp:25,  cssVar:"--r-uncommon"},
+  {id:"rare",     xp:50,  cssVar:"--r-rare"},
+  {id:"epic",     xp:100, cssVar:"--r-epic"},
+  {id:"legendary",xp:200, cssVar:"--r-legendary", pro:true}
+];
+function rar(id){for(var i=0;i<RARITY.length;i++)if(RARITY[i].id===id)return RARITY[i];return RARITY[0]}
+function rarColor(id){return getComputedStyle(document.documentElement).getPropertyValue(rar(id).cssVar).trim()||"#888"}
+
+// coins earned per quest rarity, alongside XP
+var COINS={common:5,uncommon:12,rare:25,epic:50,legendary:100};
+
+// shop pets: buyable companions with a passive XP or coin bonus. nm = character name.
+var PETS=[
+  {id:"chick",  ico:"🐔", nm:"Wilson",     de:"Huhn",       en:"Chicken", dDe:"Frühaufsteher",       dEn:"Early bird",       price:1999,  kind:"xp",   pct:10, pro:false},
+  {id:"dog",    ico:"🐶", nm:"Rex",        de:"Hund",       en:"Dog",     dDe:"Glücksbringer",       dEn:"Lucky charm",      price:2999,  kind:"coin", pct:10, pro:false},
+  {id:"turtle", ico:"🐢", nm:"Shelly",     de:"Schildkröte",en:"Turtle",  dDe:"Bedächtig, aber treu",dEn:"Slow but steady",  price:3999,  kind:"xp",   pct:15, pro:false},
+  {id:"rabbit", ico:"🐰", nm:"Hoppel",     de:"Hase",       en:"Rabbit",  dDe:"Findet immer Kleingeld",dEn:"Always finds spare change",price:3999,  kind:"coin", pct:15, pro:false},
+  {id:"cat",    ico:"🐱", nm:"Miso",       de:"Katze",      en:"Cat",     dDe:"Fokussiert",          dEn:"Focused",          price:6999,  kind:"xp",   pct:20, pro:false},
+  {id:"owl",    ico:"🦉", nm:"Archimedes", de:"Eule",       en:"Owl",     dDe:"Nachtaktiv",          dEn:"Night owl",        price:6999,  kind:"coin", pct:20, pro:false},
+  {id:"penguin",ico:"🐧", nm:"Kawasaki",   de:"Pinguin",    en:"Penguin", dDe:"Cool bis in die Federn",dEn:"Cool to the core",price:8499,  kind:"xp",   pct:22, pro:false},
+  {id:"frog",   ico:"🐸", nm:"Kermit",     de:"Frosch",     en:"Frog",    dDe:"Springt zu neuen Zielen",dEn:"Leaps to new goals",price:8499, kind:"coin", pct:22, pro:false},
+  {id:"wolf",   ico:"🐺", nm:"Akela",      de:"Wolf",       en:"Wolf",    dDe:"Jagt Erfahrungspunkte",dEn:"Hunts for XP",    price:10999, kind:"xp",   pct:25, pro:false},
+  {id:"snake",  ico:"🐍", nm:"Kaa",        de:"Schlange",   en:"Snake",   dDe:"Schleicht sich an Münzen ran",dEn:"Sneaks up on coins",price:10999, kind:"coin", pct:25, pro:false},
+  {id:"panda",  ico:"🐼", nm:"Bao",        de:"Panda",      en:"Panda",   dDe:"Gelassen und glücklich",dEn:"Calm and lucky",  price:12999, kind:"coin", pct:28, pro:false},
+  {id:"tiger",  ico:"🐯", nm:"Raja",       de:"Tiger",      en:"Tiger",   dDe:"Kraftvoller Jäger",   dEn:"Powerful hunter",  price:12999, kind:"xp",   pct:28, pro:false},
+  {id:"fox",    ico:"🦊", nm:"Robin",      de:"Fuchs",      en:"Fox",     dDe:"Cleverer Jäger",      dEn:"Clever hunter",    price:14999, kind:"xp",   pct:35, pro:true},
+  {id:"dragon", ico:"🐉", nm:"Smaug",      de:"Drache",     en:"Dragon",  dDe:"Episches Gefährt",    dEn:"Epic companion",   price:17999, kind:"coin", pct:35, pro:true},
+  {id:"unicorn",ico:"🦄", nm:"Sparkle",    de:"Einhorn",    en:"Unicorn", dDe:"Magische Glückssträhne",dEn:"Magical lucky streak",price:19999, kind:"coin", pct:40, pro:true},
+  {id:"lion",   ico:"🦁", nm:"Leo",        de:"Löwe",       en:"Lion",    dDe:"König der XP",        dEn:"King of XP",       price:22999, kind:"xp",   pct:45, pro:true},
+  {id:"koala",  ico:"🐨", nm:"Koji",       de:"Koala",      en:"Koala",   dDe:"Entspannt und ausdauernd",dEn:"Relaxed and steady",price:9999,  kind:"coin", pct:24, pro:false},
+  {id:"deer",   ico:"🦌", nm:"Bambi",      de:"Reh",        en:"Deer",    dDe:"Flink durch den Wald",dEn:"Swift through the woods",price:11999, kind:"xp", pct:26, pro:false},
+  {id:"octopus",ico:"🐙", nm:"Otto",       de:"Oktopus",    en:"Octopus", dDe:"Vielarmiger Sammler", dEn:"Many-armed collector",price:13999, kind:"coin", pct:30, pro:false},
+  {id:"whale",  ico:"🐳", nm:"Timmy",      de:"Wal",        en:"Whale",   dDe:"Schwimmt in Münzen",  dEn:"Swims in coins",   price:22999, kind:"coin", pct:45, pro:true},
+  {id:"kraken", ico:"🦑", nm:"Davy",       de:"Kraken",     en:"Kraken",  dDe:"Legendäres Münz-Monster",dEn:"Legendary coin beast",price:24999, kind:"coin", pct:48, pro:true},
+  {id:"phoenix",ico:"🦅", nm:"Fawkes",     de:"Phönix",     en:"Phoenix", dDe:"Erhebt sich mit XP",  dEn:"Rises with XP",    price:27999, kind:"xp",   pct:50, pro:true}
+];
+function pet(id){for(var i=0;i<PETS.length;i++)if(PETS[i].id===id)return PETS[i];return null}
+function activePet(){var u=state.user;return (u&&u.activePet)?pet(u.activePet):null}
+function petBonus(kind){var p=activePet();return (p&&p.kind===kind)?p.pct/100:0}
+
+// Pro members get 10% off everything in the shop. This is the single source of truth for
+// both the price charged (buy* functions) and the price displayed (screenShop).
+var PRO_SHOP_DISCOUNT=0.10;
+function shopPrice(base){return (state.user&&state.user.pro)?Math.round(base*(1-PRO_SHOP_DISCOUNT)):base}
+
+/* ---- Buy coins with real money (DEMO) · 1 coin = 1 cent, so price(€) = coins / 100 ----
+   No real payment backend is wired up; this simply credits the coins, like the Pro demo. */
+var COIN_PACKS=[100,500,1000,2500,5000,10000,25000];
+function coinPackEuro(coins){return coins*0.01}
+function fmtEuro(v){return v.toFixed(2).replace(".",",")+" €"}
+function fmtCoins(n){return n.toLocaleString(state.settings.lang==="en"?"en-US":"de-DE")}
+function buyCoins(amount){
+  amount=Math.max(1,Math.floor(amount||0));
+  var u=state.user;
+  u.coins=(u.coins||0)+amount;
+  buzz([16,40,24]); persist(); updateXPChip();
+  if(current==="shop")rerenderBody();
+  closeModal();
+  toast("+"+fmtCoins(amount)+" 🪙 · "+t("coinsAdded"),"🪙");
+}
+function openCoinShop(){
+  var packs=COIN_PACKS.map(function(c){
+    return '<button type="button" class="coinpack" data-coinpack="'+c+'">'+
+      '<span class="cp-amt">🪙 '+fmtCoins(c)+'</span>'+
+      '<span class="cp-price">'+fmtEuro(coinPackEuro(c))+'</span>'+
+    '</button>';
+  }).join("");
+  var html=''+
+   '<h2>🪙 '+t("buyCoins")+'</h2>'+
+   '<p class="sub">'+t("buyCoinsSub")+'</p>'+
+   '<div class="coinpack-grid">'+packs+'</div>'+
+   '<div class="grp-label" style="margin:16px 0 8px">'+t("customAmount")+'</div>'+
+   '<div class="coin-custom-row">'+
+     '<input id="coin-custom" type="number" min="1" step="1" inputmode="numeric" placeholder="1000">'+
+     '<span id="coin-custom-price" class="mono">–</span>'+
+   '</div>'+
+   '<button class="btn btn-primary" id="coin-custom-buy">'+t("buyNow")+'</button>'+
+   '<p class="sub" style="text-align:center;margin:12px 0 0;font-size:12px">'+t("demoPay")+'</p>'+
+   '<button class="btn btn-ghost" data-close-detail style="margin-top:8px">'+t("cancel")+'</button>';
+  openSheet(html);
+  modalRoot.querySelectorAll("[data-coinpack]").forEach(function(b){b.onclick=function(){buyCoins(parseInt(b.getAttribute("data-coinpack"),10))}});
+  var ci=modalRoot.querySelector("#coin-custom"), cp=modalRoot.querySelector("#coin-custom-price");
+  function upd(){var v=parseInt(ci.value,10)||0; cp.textContent=v>0?fmtEuro(coinPackEuro(v)):"–"}
+  ci.oninput=upd;
+  modalRoot.querySelector("#coin-custom-buy").onclick=function(){var v=parseInt(ci.value,10)||0; if(v<1){ci.focus();return} buyCoins(v)};
+  modalRoot.querySelector("[data-close-detail]").onclick=closeModal;
+}
+
+// Ask the user to confirm spending coins before any coin purchase goes through.
+function confirmSpend(price,name,ico,onConfirm){
+  var msg=t("confirmBuyA")+'<b>'+esc(name)+'</b>'+t("confirmBuyB")+'🪙'+fmtCoins(price)+t("confirmBuyC");
+  openConfirm((ico?ico+' ':'')+t("confirmBuyTitle"), msg, t("buyItem")+' · 🪙'+fmtCoins(price), function(){
+    closeModal(); onConfirm();
+  });
+}
+
+// shop items: non-pet purchases with real, wired effects (not just cosmetic stats)
+var ITEMS=[
+  {id:"xpBoost",   ico:"🥤", de:"XP-Boost (1x)",            en:"XP boost (1x)",
+    dDe:"Die nächste abgeschlossene Quest gibt doppelt so viel XP.",
+    dEn:"The next quest you complete gives double XP.", price:499,  type:"consumable"},
+  {id:"coinBoost", ico:"💰", de:"Münz-Boost (1x)",           en:"Coin boost (1x)",
+    dDe:"Die nächste abgeschlossene Quest gibt doppelt so viele Münzen.",
+    dEn:"The next quest you complete gives double coins.", price:499,  type:"consumable"},
+  {id:"doubleBoost", ico:"🎁", de:"Doppel-Boost (1x)",       en:"Double boost (1x)",
+    dDe:"Die nächste Quest gibt doppelte XP UND doppelte Münzen.",
+    dEn:"The next quest gives double XP AND double coins.", price:899,  type:"consumable"},
+  {id:"megaXp",    ico:"🚀", de:"XP-Boost XXL (1x)",         en:"XP boost XXL (1x)",
+    dDe:"Die nächste abgeschlossene Quest gibt dreifach XP.",
+    dEn:"The next quest you complete gives triple XP.", price:1299, type:"consumable"},
+  {id:"megaCoin",  ico:"🤑", de:"Münz-Boost XXL (1x)",       en:"Coin boost XXL (1x)",
+    dDe:"Die nächste abgeschlossene Quest gibt dreifach Münzen.",
+    dEn:"The next quest you complete gives triple coins.", price:1299, type:"consumable"},
+  {id:"extraSlot", ico:"📌", de:"Extra Quest-Slot",          en:"Extra quest slot",
+    dDe:"Dauerhaft +1 eigene Quest möglich, auch ohne Pro.",
+    dEn:"Permanently +1 custom quest slot, even without Pro.", price:7999, type:"stackable"}
+];
+function findItem(id){for(var i=0;i<ITEMS.length;i++)if(ITEMS[i].id===id)return ITEMS[i];return null}
+function buyItem(id){
+  var it=findItem(id); if(!it)return;
+  var u=state.user;
+  if(!u.items)u.items={};
+  if(it.type==="unlock" && u.items[id])return;
+  var price=shopPrice(it.price);
+  if((u.coins||0)<price){toast(t("notEnoughCoins"));return}
+  var name=state.settings.lang==="en"?it.en:it.de;
+  confirmSpend(price,name,it.ico,function(){
+    u.coins-=price;
+    u.items[id] = it.type==="unlock" ? true : (u.items[id]||0)+1;
+    buzz(16); persist(); rerenderBody(); updateXPChip();
+    toast(t("itemBought"),it.ico);
+  });
+}
+
+/* ---- App themes (colour schemes) buyable with coins; some Pro-only ---- */
+// "default" (dark) is free; each other needs to be purchased. css = data-theme value in styles.css
+var THEMES=[
+  {id:"dark",   css:"dark",   de:"Dunkel",         en:"Dark",          price:0,     pro:false, sw:["#0E1116","#7C6BFF","#35D6C6"]},
+  {id:"light",  css:"light",  de:"Hell",           en:"Light",         price:0,     pro:false, sw:["#F4F5F8","#5A46F2","#0FB5A5"]},
+  {id:"ocean",  css:"ocean",  de:"Ozean",          en:"Ocean",         price:6999,  pro:false, sw:["#0A1626","#2E8BFF","#39E0C8"]},
+  {id:"forest", css:"forest", de:"Wald",           en:"Forest",        price:6999,  pro:false, sw:["#0E1A12","#4FD07A","#B9E24C"]},
+  {id:"rose",   css:"rose",   de:"Rosé",           en:"Rosé",          price:8999,  pro:false, sw:["#241019","#FF6FA5","#FFB35C"]},
+  {id:"sunset", css:"sunset", de:"Sonnenuntergang",en:"Sunset",        price:9999,  pro:false, sw:["#241220","#FF7A59","#FFC24C"]},
+  {id:"coffee", css:"coffee", de:"Kaffee",         en:"Coffee",        price:6999,  pro:false, sw:["#1A130E","#C8956B","#E8C39E"]},
+  {id:"neon",   css:"neon",   de:"Neon",           en:"Neon",          price:11999, pro:false, sw:["#0A0A12","#00F5D4","#F038FF"]},
+  {id:"galaxy", css:"galaxy", de:"Galaxie",        en:"Galaxy",        price:14999, pro:true,  sw:["#0B0A1F","#9D6BFF","#F55D9E"]},
+  {id:"royal",  css:"royal",  de:"Königlich",      en:"Royal Gold",    price:17999, pro:true,  sw:["#14110A","#F5C542","#7C6BFF"]}
+];
+function findTheme(id){for(var i=0;i<THEMES.length;i++)if(THEMES[i].id===id)return THEMES[i];return THEMES[0]}
+function themeUnlocked(id){
+  if(id==="dark"||id==="light")return true;
+  var u=state.user;
+  if(id==="sunset" && u.items && u.items.sunsetTheme)return true; // legacy unlock path
+  return (u.themes||[]).indexOf(id)>=0;
+}
+function buyTheme(id){
+  var th=findTheme(id); if(!th||th.price<=0)return;
+  var u=state.user;
+  if(th.pro && !u.pro){openPro();return}
+  if(themeUnlocked(id))return;
+  var price=shopPrice(th.price);
+  if((u.coins||0)<price){toast(t("notEnoughCoins"));return}
+  var name=state.settings.lang==="en"?th.en:th.de;
+  confirmSpend(price,name,"🎨",function(){
+    u.coins-=price;
+    if(!u.themes)u.themes=[];
+    u.themes.push(id);
+    state.settings.theme=th.css; // auto-apply the newly bought theme
+    buzz(16); persist(); applyEnv(); rerenderBody(); updateXPChip();
+    toast(t("itemBought"),"🎨");
+  });
+}
+// revert to the default (dark) theme — used to "deactivate" a bought theme
+function deactivateTheme(){
+  state.settings.theme="dark";
+  persist(); applyEnv(); rerenderBody(); toast(t("settingsSaved"));
+}
+
+/* ---- Profile banners (header backgrounds) buyable with coins; some Pro-only ---- */
+var BANNERS=[
+  {id:"none",    de:"Standard",     en:"Default",       price:0,     pro:false, bg:"linear-gradient(135deg,var(--brand),var(--brand-2))"},
+  {id:"aurora",  de:"Aurora",       en:"Aurora",        price:4999,  pro:false, bg:"linear-gradient(120deg,#00c6fb,#0072ff,#00e0a1)"},
+  {id:"peach",   de:"Pfirsich",     en:"Peach",         price:4999,  pro:false, bg:"linear-gradient(120deg,#ff9a9e,#fad0c4,#ffd1a9)"},
+  {id:"mint",    de:"Minze",        en:"Mint",          price:5999,  pro:false, bg:"linear-gradient(120deg,#43e97b,#38f9d7)"},
+  {id:"oceanw",  de:"Ozeanwelle",   en:"Ocean Wave",    price:5999,  pro:false, bg:"linear-gradient(120deg,#2193b0,#6dd5ed)"},
+  {id:"berry",   de:"Beere",        en:"Berry",         price:5999,  pro:false, bg:"linear-gradient(120deg,#c94b4b,#4b134f)"},
+  {id:"lava",    de:"Lava",         en:"Lava",          price:6999,  pro:false, bg:"linear-gradient(120deg,#f12711,#f5af19)"},
+  {id:"night",   de:"Nachthimmel",  en:"Night Sky",     price:6999,  pro:false, bg:"linear-gradient(120deg,#0f2027,#203a43,#2c5364)"},
+  {id:"galaxyb", de:"Galaxie",      en:"Galaxy",        price:11999, pro:true,  bg:"linear-gradient(120deg,#5f0f8f,#8e2de2,#f5515f)"},
+  {id:"diamondb",de:"Diamant",      en:"Diamond",       price:13999, pro:true,  bg:"linear-gradient(120deg,#e0eafc,#cfdef3,#a1c4fd)"},
+  {id:"goldb",   de:"Gold-Elite",   en:"Gold Elite",    price:14999, pro:true,  bg:"linear-gradient(120deg,#b8860b,#f5c542,#fff3b0)"},
+  {id:"holo",    de:"Hologramm",    en:"Holographic",   price:16999, pro:true,  bg:"linear-gradient(120deg,#ee9ca7,#a18cd1,#84fab0,#8fd3f4)"}
+];
+function findBanner(id){for(var i=0;i<BANNERS.length;i++)if(BANNERS[i].id===id)return BANNERS[i];return BANNERS[0]}
+function bannerOwned(id){return id==="none"||(state.user.banners||[]).indexOf(id)>=0}
+function buyBanner(id){
+  var b=findBanner(id); if(!b||b.price<=0)return;
+  var u=state.user;
+  if(b.pro && !u.pro){openPro();return}
+  if(bannerOwned(id))return;
+  var price=shopPrice(b.price);
+  if((u.coins||0)<price){toast(t("notEnoughCoins"));return}
+  var name=state.settings.lang==="en"?b.en:b.de;
+  confirmSpend(price,name,"🖼️",function(){
+  u.coins-=price; if(!u.banners)u.banners=[]; u.banners.push(id); u.activeBanner=id;
+  buzz(16); persist(); rerenderBody(); updateXPChip(); toast(t("itemBought"),"🖼️");
+  });
+}
+function equipBanner(id){
+  var u=state.user; if(!bannerOwned(id))return;
+  u.activeBanner = u.activeBanner===id ? "none" : id;
+  persist(); rerenderBody();
+}
+
+/* ---- Profile crests / Wappen (emblem by the name) buyable with coins; some Pro-only ---- */
+var CRESTS=[
+  {id:"none",   ico:"",   de:"Kein Wappen",  en:"No crest",     price:0,     pro:false},
+  {id:"heart",  ico:"❤️", de:"Herz",         en:"Heart",        price:3999,  pro:false},
+  {id:"shield", ico:"🛡️", de:"Schild",       en:"Shield",       price:3999,  pro:false},
+  {id:"star",   ico:"⭐", de:"Stern",        en:"Star",         price:3999,  pro:false},
+  {id:"anchor", ico:"⚓", de:"Anker",        en:"Anchor",       price:4999,  pro:false},
+  {id:"flame",  ico:"🔥", de:"Flamme",       en:"Flame",        price:5999,  pro:false},
+  {id:"bolt",   ico:"⚡", de:"Blitz",        en:"Lightning",    price:5999,  pro:false},
+  {id:"leaf",   ico:"🍀", de:"Glücksklee",   en:"Clover",       price:5999,  pro:false},
+  {id:"crown",  ico:"👑", de:"Krone",        en:"Crown",        price:9999,  pro:true},
+  {id:"dragonc",ico:"🐲", de:"Drachen-Wappen",en:"Dragon crest",price:12999, pro:true},
+  {id:"wizardc",ico:"🧙", de:"Magier",       en:"Wizard",       price:13999, pro:true},
+  {id:"trophyc",ico:"🏆", de:"Champion",     en:"Champion",     price:14999, pro:true}
+];
+function findCrest(id){for(var i=0;i<CRESTS.length;i++)if(CRESTS[i].id===id)return CRESTS[i];return CRESTS[0]}
+function crestOwned(id){return id==="none"||(state.user.crests||[]).indexOf(id)>=0}
+function buyCrest(id){
+  var c=findCrest(id); if(!c||c.price<=0)return;
+  var u=state.user;
+  if(c.pro && !u.pro){openPro();return}
+  if(crestOwned(id))return;
+  var price=shopPrice(c.price);
+  if((u.coins||0)<price){toast(t("notEnoughCoins"));return}
+  var name=state.settings.lang==="en"?c.en:c.de;
+  confirmSpend(price,name,c.ico,function(){
+    u.coins-=price; if(!u.crests)u.crests=[]; u.crests.push(id); u.activeCrest=id;
+    buzz(16); persist(); rerenderBody(); updateXPChip(); toast(t("itemBought"),c.ico);
+  });
+}
+function equipCrest(id){
+  var u=state.user; if(!crestOwned(id))return;
+  u.activeCrest = u.activeCrest===id ? "none" : id;
+  persist(); rerenderBody();
+}
+function activeCrestIco(u){var c=findCrest((u&&u.activeCrest)||"none");return c&&c.ico?c.ico:""}
+
+var CATS=[
+  {id:"mut",   ico:"🔥", color:"#FF7A59", img:"microphone,stage"},
+  {id:"body",  ico:"💪", color:"#46C08A", img:"fitness,workout"},
+  {id:"mind",  ico:"🧠", color:"#4C8DFF", img:"book,study"},
+  {id:"people",ico:"💬", color:"#A66BFF", img:"friends,conversation"},
+  {id:"make",  ico:"🎨", color:"#F5B33C", img:"art,creative"},
+  {id:"world", ico:"🌍", color:"#35D6C6", img:"nature,city"}
+];
+function cat(id){for(var i=0;i<CATS.length;i++)if(CATS[i].id===id)return CATS[i];return CATS[0]}
+
+// rough keyword hints per category, matched against the AI's ImageNet labels
+var CAT_KEYWORDS={
+  mut:["microphone","stage","loudspeaker","megaphone","crowd","punching bag","stage"],
+  body:["running shoe","sneaker","dumbbell","ski","volleyball","bicycle","weight","soccer","basketball","tennis","jogging","gym","barbell","gymnastic"],
+  mind:["book","notebook","laptop","library","jigsaw","typewriter","desk","crossword","bookcase","binder"],
+  people:["restaurant","dining table","groom","cafeteria","bar","waiter","menu","table"],
+  make:["paintbrush","easel","canvas","crayon","oil paint","palette","sketch","guitar","piano","pottery","potter's wheel","acoustic guitar"],
+  world:["seashore","alp","valley","lakeside","mountain","cliff","volcano","promontory","street sign","park bench","forest","sandbar"]
+};
+
+// seed quests: {t_de,t_en,d_de,d_en,cat,rar,img,[qde,qen]}
+var SEED=[
+ {de:"Sag Hallo zu jemandem",en:"Say hi to someone",dd:"Grüße heute eine dir unbekannte Person freundlich.",de2:"Greet a stranger in a friendly way today.",c:"people",r:"common",img:"smile,people"},
+ {de:"10 Minuten Sonne",en:"10 minutes of sun",dd:"Geh raus und bleib 10 Minuten in der Sonne oder an frischer Luft.",de2:"Head outside and spend 10 minutes in the sun or fresh air.",c:"body",r:"common",img:"sunshine,park"},
+ {de:"Ein Foto der Umgebung",en:"Photograph your surroundings",dd:"Finde ein schönes Detail in deiner Umgebung und fotografiere es.",de2:"Find a nice detail nearby and photograph it.",c:"make",r:"uncommon",img:"street,photography"},
+ {de:"Neuer Weg nach Hause",en:"New way home",dd:"Nimm heute einen Weg, den du noch nie gegangen bist.",de2:"Take a route home you've never walked before.",c:"world",r:"uncommon",img:"street,path"},
+ {de:"5 Fakten lernen",en:"Learn 5 facts",dd:"Suche dir ein Thema und lerne fünf neue Fakten darüber.",de2:"Pick a topic and learn five new facts about it.",c:"mind",r:"uncommon",img:"library,book"},
+ {de:"Sprich vor Publikum",en:"Speak in public",dd:"Stell in einer Gruppe eine Frage oder sag deine Meinung.",de2:"Ask a question or share your view in a group.",c:"mut",r:"rare",img:"microphone,speech"},
+ {de:"Hilf einer fremden Person",en:"Help a stranger",dd:"Biete heute jemandem ungefragt deine Hilfe an.",de2:"Offer help to someone without being asked today.",c:"people",r:"rare",img:"helping,hands"},
+ {de:"20 Liegestütze",en:"20 push-ups",dd:"Mach am Stück 20 Liegestütze – oder so viele du schaffst.",de2:"Do 20 push-ups in a row – or as many as you can.",c:"body",r:"rare",img:"pushup,fitness"},
+ {de:"Cold Approach",en:"Cold approach",dd:"Sprich eine unbekannte Person an und führe ein kurzes Gespräch.",de2:"Approach a stranger and have a short conversation.",c:"mut",r:"epic",img:"conversation,people"},
+ {de:"Kreatives Werk",en:"Create something",dd:"Erschaffe heute etwas Neues: Zeichnung, Text, Song – irgendwas.",de2:"Make something new today: a drawing, text, song – anything.",c:"make",r:"epic",img:"art,painting"},
+ {de:"Sonnenaufgang sehen",en:"Watch the sunrise",dd:"Steh früh auf und beobachte bewusst den Sonnenaufgang.",de2:"Get up early and watch the sunrise mindfully.",c:"world",r:"epic",img:"sunrise,horizon"},
+ {de:"Mikro-Abenteuer",en:"Micro adventure",dd:"Erkunde einen Ort in deiner Stadt, an dem du noch nie warst.",de2:"Explore a place in your city you've never been to.",c:"world",r:"legendary",img:"adventure,city"},
+ {de:"Bühnenmoment",en:"Take the stage",dd:"Tu etwas mutig Sichtbares: singen, tanzen, präsentieren – vor anderen.",de2:"Do something bravely visible: sing, dance, present – in front of others.",c:"mut",r:"legendary",img:"stage,spotlight"},
+ // trend-inspired (Hot Girl Walk, GRWM, thrift flips, study-with-me, digital detox, sunset chasing …)
+ {de:"Hot Girl Walk",en:"Hot girl walk",dd:"Geh 30 Minuten zügig spazieren und sortier dabei deine Gedanken.",de2:"Take a brisk 30-minute walk and clear your head.",c:"body",r:"common",img:"walking,park"},
+ {de:"Aesthetic Kaffee-Foto",en:"Aesthetic coffee shot",dd:"Style dein Getränk schön und mach ein Foto im besten Licht.",de2:"Style your drink nicely and shoot it in the best light.",c:"make",r:"common",img:"coffee,latte-art"},
+ {de:"Thrift Flip",en:"Thrift flip",dd:"Kauf ein gebrauchtes Kleidungsstück und style es neu.",de2:"Buy a secondhand piece and restyle it into a new look.",c:"make",r:"rare",img:"thrift,vintage-clothes"},
+ {de:"Digital Detox Stunde",en:"Digital detox hour",dd:"Verbring eine ganze Stunde komplett ohne Handy.",de2:"Spend a full hour completely without your phone.",c:"mind",r:"uncommon",img:"nature,bench"},
+ {de:"GRWM Outfit-Check",en:"GRWM outfit check",dd:"Mach dich in 10 Minuten fertig und dokumentiere dein Outfit.",de2:"Get ready in 10 minutes and document your outfit.",c:"make",r:"uncommon",img:"mirror,outfit"},
+ {de:"Spendier einen Kaffee",en:"Pay for a stranger's coffee",dd:"Spendier einer fremden Person im Café heute ihr Getränk.",de2:"Pay for a stranger's drink at a café today.",c:"people",r:"rare",img:"coffee,cafe"},
+ {de:"Pflanzen-Check",en:"Plant check",dd:"Fotografiere eine Pflanze in deiner Nähe und finde heraus, welche Art es ist.",de2:"Photograph a plant near you and find out what species it is.",c:"world",r:"uncommon",img:"plant,leaf",qde:"Welche Pflanze ist das?",qen:"What plant is this?"},
+ {de:"Sonnenuntergang jagen",en:"Sunset chasing",dd:"Geh raus und fang den Sonnenuntergang in einem Foto ein.",de2:"Head outside and capture the sunset in a photo.",c:"world",r:"uncommon",img:"sunset,horizon"},
+ {de:"Study With Me",en:"Study with me",dd:"Arbeite oder lerne 25 Minuten fokussiert am Stück.",de2:"Work or study with full focus for 25 minutes straight.",c:"mind",r:"common",img:"study,notebook"},
+ {de:"Wolken lesen",en:"Cloud reading",dd:"Finde eine Wolke, die wie etwas aussieht, und fotografiere sie.",de2:"Find a cloud that looks like something and photograph it.",c:"world",r:"common",img:"clouds,sky",qde:"Was erkennst du in der Wolke?",qen:"What do you see in the cloud?"},
+ {de:"Tier-Entdecker",en:"Wildlife spotter",dd:"Finde und fotografiere ein wildes Tier oder Insekt in deiner Umgebung.",de2:"Find and photograph a wild animal or insect near you.",c:"world",r:"rare",img:"wildlife,insect",qde:"Welches Tier hast du entdeckt?",qen:"What animal did you spot?"}
+];
+function rand(a,b){return Math.floor(Math.random()*(b-a+1))+a}
+function makeNearbyQuests(){
+  var arr=SEED.map(function(s,i){
+    var q={id:"q"+i, cat:s.c, rar:s.r, dist:rand(50,4200), img:s.img,
+            t_de:s.de,t_en:s.en,d_de:s.dd,d_en:s.de2, state:"open"};
+    if(s.qde){q.q_de=s.qde;q.q_en=s.qen}
+    return q;
+  });
+  arr.sort(function(a,b){return a.dist-b.dist});
+  return arr;
+}
+
+// seed leaderboard opponents
+var BOTS=[
+ {id:"b1",name:"Mara K.",xp:1840},{id:"b2",name:"Jonas",xp:1520},{id:"b3",name:"Aylin",xp:1310},
+ {id:"b4",name:"Theo",xp:990},{id:"b5",name:"Lena",xp:760},{id:"b6",name:"Ravi",xp:540},
+ {id:"b7",name:"Sofia",xp:410},{id:"b8",name:"Ben",xp:230},{id:"b9",name:"Noor",xp:120}
+];
+var AV_COLORS=["#7C6BFF","#35D6C6","#FF7A59","#F5B33C","#4C8DFF","#A66BFF","#46C08A","#FF5D6C"];
+
+/* ============================================================
+   Local events — location-aware + daily refreshing.
+   The user's real city is resolved from GPS via OpenStreetMap's
+   keyless Nominatim reverse-geocoder (a genuine live network call);
+   the day's line-up is then generated deterministically for that
+   city + date, so it stays stable through the day and refreshes
+   automatically every calendar day.
+   ============================================================ */
+var EVENT_TEMPLATES=[
+ {ico:"🎪",cat:"world", de:"Stadtfest in {city}", en:"{city} city festival",
+   descDe:"Buden, Livemusik und Essen mitten in {city} – für die ganze Familie.",
+   descEn:"Stalls, live music and food in the heart of {city} – fun for everyone."},
+ {ico:"🎨",cat:"make", de:"Kunstnacht {city}", en:"{city} art night",
+   descDe:"Galerien und Ateliers in {city} öffnen bis spät, mit Führungen und Getränken.",
+   descEn:"Galleries and studios across {city} stay open late, with tours and drinks."},
+ {ico:"🎵",cat:"make", de:"Live-Musik im Stadtpark", en:"Live music in the park",
+   descDe:"Lokale Bands aus {city} spielen auf der Parkbühne, Eintritt frei.",
+   descEn:"Local bands from {city} play the park stage, free entry."},
+ {ico:"🥨",cat:"world", de:"Wochenmarkt {city}", en:"{city} farmers' market",
+   descDe:"Frisches Gemüse, Käse und Backwaren von Ständen rund um {city}.",
+   descEn:"Fresh produce, cheese and baked goods from stalls around {city}."},
+ {ico:"🏃",cat:"body", de:"Charity-Lauf {city}", en:"{city} charity run",
+   descDe:"Lauf durch {city}, das Startgeld geht an einen guten Zweck.",
+   descEn:"A run through {city}, entry fees go to charity."},
+ {ico:"🎬",cat:"world", de:"Open-Air-Kino {city}", en:"{city} open-air cinema",
+   descDe:"Filmabend unter freiem Himmel mit Liegestühlen in {city}.",
+   descEn:"Open-air movie night with deck chairs in {city}."},
+ {ico:"🍔",cat:"people", de:"Streetfood-Festival {city}", en:"{city} street food festival",
+   descDe:"Foodtrucks und Spezialitäten aus aller Welt, mitten in {city}.",
+   descEn:"Food trucks and world flavours right in {city}."},
+ {ico:"🎭",cat:"make", de:"Theaterabend {city}", en:"{city} theatre night",
+   descDe:"Eine neue Inszenierung auf der Bühne in {city} – begrenzte Plätze.",
+   descEn:"A new production on stage in {city} – limited seats."},
+ {ico:"🛍️",cat:"world", de:"Flohmarkt {city}", en:"{city} flea market",
+   descDe:"Trödel, Vintage und Selbstgemachtes – stöbern und feilschen in {city}.",
+   descEn:"Bric-a-brac, vintage and handmade – browse and haggle in {city}."},
+ {ico:"🎸",cat:"make", de:"Konzert im Kulturhaus", en:"Concert at the culture house",
+   descDe:"Ein Abend voller Livemusik im Kulturhaus von {city}.",
+   descEn:"An evening of live music at {city}'s culture house."},
+ {ico:"☕",cat:"people", de:"Café-Treffen {city}", en:"{city} coffee meetup",
+   descDe:"Lockeres Kennenlern-Treffen für Neue und Alteingesessene in {city}.",
+   descEn:"A relaxed meetup for newcomers and locals in {city}."},
+ {ico:"🌱",cat:"world", de:"Park-Cleanup {city}", en:"{city} park cleanup",
+   descDe:"Gemeinsam Müll sammeln und {city} ein Stück schöner machen.",
+   descEn:"Team up to pick litter and make {city} a little nicer."}
+];
+function hashStr(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function seededRng(seed){var s=(seed>>>0)||1;return function(){s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296}}
+function todayKey(){var d=new Date();return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate()}
+function generateEvents(city,seedKey){
+  var rng=seededRng(hashStr(seedKey));
+  var idx=EVENT_TEMPLATES.map(function(_,i){return i});
+  for(var i=idx.length-1;i>0;i--){var j=Math.floor(rng()*(i+1));var tmp=idx[i];idx[i]=idx[j];idx[j]=tmp}
+  var pick=idx.slice(0,7);
+  var days=[["Heute","Today"],["Morgen","Tomorrow"],["Dieses Wochenende","This weekend"],["Freitag","Friday"],["Samstag","Saturday"]];
+  return pick.map(function(ti){
+    var tpl=EVENT_TEMPLATES[ti];
+    var dp=days[Math.floor(rng()*days.length)];
+    var hour=16+Math.floor(rng()*6);
+    var dist=200+Math.floor(rng()*4500);
+    function fill(s){return s.replace(/\{city\}/g,city)}
+    return {
+      id:"ev"+ti, ico:tpl.ico, cat:tpl.cat,
+      de:fill(tpl.de), en:fill(tpl.en),
+      descDe:fill(tpl.descDe), descEn:fill(tpl.descEn),
+      time:dp[0]+" · "+hour+" Uhr",
+      timeEn:dp[1]+" · "+(hour>12?(hour-12):hour)+"pm",
+      dist:dist
+    };
+  }).sort(function(a,b){return a.dist-b.dist});
+}
+// current day's events (auto-regenerated when the calendar day changes)
+function currentEvents(){
+  var day=todayKey();
+  if(!state._events || state._eventDay!==day){
+    var city=state._eventCity||t("yourArea");
+    state._events=generateEvents(city, city+"|"+day);
+    state._eventDay=day;
+  }
+  return state._events;
+}
+function eventById(id){var e=currentEvents().filter(function(x){return x.id===id});return e[0]||null}
+function eventTitle(e){return state.settings.lang==="en"?e.en:e.de}
+function eventDesc(e){return state.settings.lang==="en"?e.descEn:e.descDe}
+function eventTime(e){return state.settings.lang==="en"?(e.timeEn||e.time):e.time}
+function eventsTickerHTML(){
+  var items=currentEvents().map(function(e){
+    return '<span class="et-item" data-event-row="'+e.id+'">'+e.ico+' '+esc(eventTitle(e))+' <span class="et-dist">· '+fmtDist(e.dist)+'</span></span>';
+  }).join('<span class="et-sep">•</span>');
+  return '<div class="event-ticker"><div class="event-ticker-track'+(state.settings.reduceMotion?" static":"")+'">'+
+    items+'<span class="et-sep">•</span>'+items+
+  '</div></div>';
+}
+function eventRowHTML(e){
+  return '<div class="lb-row" data-event-row="'+e.id+'" style="cursor:pointer">'+
+    '<span class="avatar" style="background:linear-gradient(140deg,var(--brand),var(--brand-2))">'+e.ico+'</span>'+
+    '<span class="lb-name"><b>'+esc(eventTitle(e))+'</b><small>'+fmtDist(e.dist)+' '+t("away")+' · '+esc(eventTime(e))+'</small></span>'+
+  '</div>';
+}
+function openEventDetail(id){
+  var e=eventById(id); if(!e)return;
+  var html=''+
+   '<h2>'+e.ico+' '+esc(eventTitle(e))+'</h2>'+
+   '<p class="sub">'+fmtDist(e.dist)+' '+t("away")+' · '+esc(eventTime(e))+(state._eventCity?' · '+esc(state._eventCity):'')+'</p>'+
+   '<p style="font-size:14px;line-height:1.55;color:var(--text);margin-bottom:18px">'+esc(eventDesc(e))+'</p>'+
+   '<button class="btn btn-ghost" data-close-detail>'+t("cancel")+'</button>';
+  openSheet(html);
+  modalRoot.querySelector("[data-close-detail]").onclick=closeModal;
+}
+// resolve the user's city from GPS via Nominatim, then (re)generate today's events for it
+var eventsFetching=false;
+function fetchLocationEvents(){
+  if(eventsFetching)return;
+  if(!navigator.geolocation){toast(t("locNoSupport"));return}
+  eventsFetching=true;
+  var btn=document.getElementById("events-map-btn");
+  if(btn){btn.disabled=true;btn.textContent=t("locating")}
+  var hdr=document.getElementById("events-live-head");
+  if(hdr)hdr.innerHTML='<span class="pulse-dot"></span>'+t("eventsSearching");
+  navigator.geolocation.getCurrentPosition(function(pos){
+    var lat=pos.coords.latitude, lng=pos.coords.longitude;
+    state._eventCoords=[lat,lng];
+    fetch("https://nominatim.openstreetmap.org/reverse?format=json&lat="+lat+"&lon="+lng+"&zoom=10&accept-language="+state.settings.lang,
+      {headers:{"Accept":"application/json"}})
+      .then(function(r){return r.json()})
+      .then(function(j){
+        var a=(j&&j.address)||{};
+        var city=a.city||a.town||a.village||a.municipality||a.suburb||a.county||a.state||t("yourArea");
+        applyEventCity(city);
+      })
+      .catch(function(){ applyEventCity(state._eventCity||t("yourArea")) });
+  },function(){
+    eventsFetching=false;
+    toast(t("locDenied"));
+    if(btn){btn.disabled=false;btn.innerHTML=IC.pin+' '+t("locBtn")}
+    var h=document.getElementById("events-live-head"); if(h)renderEventsLiveHead();
+  },{enableHighAccuracy:true,timeout:10000});
+}
+function applyEventCity(city){
+  state._eventCity=city;
+  state._eventDay=todayKey();
+  state._events=generateEvents(city, city+"|"+state._eventDay);
+  eventsFetching=false;
+  buzz(12);
+  if(current==="events"){
+    rerenderBody(); // rebuilds list + map container
+    // re-center the freshly-built map on the user and drop event markers
+    if(state._eventCoords)placeEventMarkers(state._eventCoords[0],state._eventCoords[1]);
+  }
+  toast(t("eventsUpdated")+" · "+city,"📍");
+}
+function renderEventsLiveHead(){
+  var el=document.getElementById("events-live-head"); if(!el)return;
+  el.innerHTML = state._eventCity
+    ? '<span class="pulse-dot"></span>'+t("eventsLive")+' · <b>'+esc(state._eventCity)+'</b> · '+t("eventsDaily")
+    : t("eventsEnableLoc");
+  el.className = "events-live"+(state._eventCity?"":" off");
+}
+
+// ---- Google AdSense (side banner) ----
+// Once you have an AdSense account, get your site approved, and create a
+// 160x300 ad unit, fill in these two values. Until then (both empty) the
+// side banner below falls back to the demo creative further down.
+var ADSENSE_CLIENT=""; // e.g. "ca-pub-1234567890123456"
+var ADSENSE_SLOT="";   // e.g. "1234567890"
+var adsenseScriptLoaded=false;
+function loadAdsenseScript(cb){
+  if(adsenseScriptLoaded){cb();return}
+  var s=document.createElement("script");
+  s.async=true;
+  s.src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client="+ADSENSE_CLIENT;
+  s.crossOrigin="anonymous";
+  s.onload=function(){adsenseScriptLoaded=true;cb()};
+  s.onerror=function(){adsenseScriptLoaded=true;cb()};
+  document.head.appendChild(s);
+}
+function renderAdsenseUnit(el){
+  el.innerHTML=''+
+   '<span class="side-ad-label">'+t("adLabel")+'</span>'+
+   '<ins class="adsbygoogle" style="display:inline-block;width:160px;height:300px" '+
+   'data-ad-client="'+ADSENSE_CLIENT+'" data-ad-slot="'+ADSENSE_SLOT+'"></ins>';
+  loadAdsenseScript(function(){
+    try{(window.adsbygoogle=window.adsbygoogle||[]).push({})}catch(e){}
+  });
+}
+
+// demo creative used as a stand-in until real AdSense IDs are configured above.
+// Rotates automatically like a real ad slot would, with a fade transition and a "live" indicator.
+var SIDE_ADS=[
+  {img:"shopping,product",  de:"Jetzt 20% sparen",     en:"Save 20% now",       dDe:"Entdecke die neue Kollektion – nur für kurze Zeit.", dEn:"Check out the new collection – for a limited time."},
+  {img:"sneakers,shoes",    de:"Neue Sneaker-Drops",   en:"New sneaker drops",  dDe:"Limitierte Modelle, bevor sie ausverkauft sind.",    dEn:"Limited pairs, before they sell out."},
+  {img:"travel,vacation",   de:"Reise-Deals ab 199 €", en:"Travel deals from $199", dDe:"Dein nächster Urlaub wartet schon.",             dEn:"Your next getaway is waiting."},
+  {img:"watch,jewelry",     de:"Uhren bis -40%",       en:"Watches up to -40%", dDe:"Zeitlose Modelle, limitiertes Lager.",              dEn:"Timeless styles, limited stock."},
+  {img:"headphones,tech",   de:"Kopfhörer-Sale",       en:"Headphone sale",     dDe:"Premium-Sound zum kleinen Preis, nur heute.",       dEn:"Premium sound at a small price, today only."},
+  {img:"fitness,gym",       de:"Fitness-Abo -50%",     en:"Fitness plan -50%",  dDe:"Starte jetzt durch, erstes Monat stark reduziert.", dEn:"Get started now, first month heavily discounted."}
+];
+var adRotateTimer=null;
+function stopAdRotation(){if(adRotateTimer){clearInterval(adRotateTimer);adRotateTimer=null}}
+function startAdRotation(){
+  if(adRotateTimer)return;
+  adRotateTimer=setInterval(function(){
+    var el=document.getElementById("side-ad");
+    if(!el||!state.user||state.user.pro){stopAdRotation();return}
+    if(ADSENSE_CLIENT&&ADSENSE_SLOT)return; // real ad units manage their own refresh
+    state._adIndex=(state._adIndex+1)%SIDE_ADS.length;
+    renderDemoAd(el);
+  },5500);
+}
+function renderDemoAd(el){
+  if(state._adIndex==null)state._adIndex=Math.floor(Math.random()*SIDE_ADS.length);
+  var ad=SIDE_ADS[state._adIndex];
+  var title=state.settings.lang==="en"?ad.en:ad.de;
+  var body=state.settings.lang==="en"?ad.dEn:ad.dDe;
+  el.classList.remove("side-ad-fade"); void el.offsetWidth; el.classList.add("side-ad-fade");
+  el.innerHTML=''+
+   '<span class="side-ad-live"><span class="pulse-dot"></span>LIVE</span>'+
+   '<span class="side-ad-label">'+t("adLabel")+'</span>'+
+   '<div class="side-ad-sheen"></div>'+
+   '<img src="https://loremflickr.com/160/300/'+ad.img+'?lock='+state._adIndex+'" alt="" loading="lazy" onerror="this.style.display=\'none\'">'+
+   '<div class="side-ad-body">'+
+     '<b>'+esc(title)+'</b>'+
+     '<p>'+esc(body)+'</p>'+
+     '<button class="side-ad-cta" type="button">'+t("adCta")+'</button>'+
+   '</div>';
+  var cta=el.querySelector(".side-ad-cta");
+  if(cta)cta.onclick=function(){toast(t("adDemoHint"))};
+  startAdRotation();
+}
+function renderSideAd(){
+  var el=document.getElementById("side-ad");
+  if(!state.user || state.user.pro){
+    if(el)el.remove();
+    stopAdRotation();
+    return;
+  }
+  if(!el){
+    el=document.createElement("div");
+    el.className="side-ad"; el.id="side-ad";
+    document.body.appendChild(el);
+  }
+  if(ADSENSE_CLIENT && ADSENSE_SLOT)renderAdsenseUnit(el);
+  else renderDemoAd(el);
+}
+function avColor(seed){var s=0;for(var i=0;i<seed.length;i++)s+=seed.charCodeAt(i);return AV_COLORS[s%AV_COLORS.length]}
+function initials(n){var p=n.trim().split(/\s+/);return ((p[0]||"?")[0]+((p[1]||"")[0]||"")).toUpperCase()}
+// preset avatars: brand/globe-styled gradient tiles with a glyph, so a picked avatar "fits" the app icon
+var AVATAR_PRESETS=[
+  {id:"globe",  ico:"🌍", grad:"linear-gradient(140deg,#7C6BFF,#35D6C6)"},
+  {id:"globe2", ico:"🌎", grad:"linear-gradient(140deg,#4C8DFF,#35D6C6)"},
+  {id:"compass",ico:"🧭", grad:"linear-gradient(140deg,#A66BFF,#7C6BFF)"},
+  {id:"rocket", ico:"🚀", grad:"linear-gradient(140deg,#FF7A59,#F5B33C)"},
+  {id:"star",   ico:"⭐", grad:"linear-gradient(140deg,#F5B33C,#FF7A59)"},
+  {id:"fire",   ico:"🔥", grad:"linear-gradient(140deg,#FF5D6C,#FF7A59)"},
+  {id:"target", ico:"🎯", grad:"linear-gradient(140deg,#46C08A,#35D6C6)"},
+  {id:"bolt",   ico:"⚡", grad:"linear-gradient(140deg,#4C8DFF,#7C6BFF)"},
+  {id:"crown",  ico:"👑", grad:"linear-gradient(140deg,#F5C542,#e59616)"},
+  {id:"gem",    ico:"💎", grad:"linear-gradient(140deg,#35D6C6,#4C8DFF)"},
+  {id:"moon",   ico:"🌙", grad:"linear-gradient(140deg,#203a43,#7C6BFF)"},
+  {id:"leaf",   ico:"🍀", grad:"linear-gradient(140deg,#46C08A,#B9E24C)"}
+];
+function findPreset(id){for(var i=0;i<AVATAR_PRESETS.length;i++)if(AVATAR_PRESETS[i].id===id)return AVATAR_PRESETS[i];return null}
+// avatarHTML accepts a photo data-URL, a "preset:<id>" string, or null (falls back to bg+label initials)
+function avatarHTML(img,bg,label){
+  if(img && img.indexOf("preset:")===0){
+    var p=findPreset(img.slice(7));
+    if(p)return '<span class="avatar" style="background:'+p.grad+'">'+p.ico+'</span>';
+  }
+  return img
+    ? '<img class="avatar" src="'+img+'" alt="">'
+    : '<span class="avatar" style="background:'+bg+'">'+label+'</span>';
+}
+// downscale an uploaded photo to a small square-ish JPEG data URL before storing it in localStorage
+function resizeImageDataUrl(file,maxSize,cb,errCb){
+  function draw(src,srcW,srcH){
+    var scale=Math.min(1,maxSize/Math.max(srcW,srcH));
+    var w=Math.round(srcW*scale), h=Math.round(srcH*scale);
+    var canvas=document.createElement("canvas");
+    canvas.width=w; canvas.height=h;
+    canvas.getContext("2d").drawImage(src,0,0,w,h);
+    cb(canvas.toDataURL("image/jpeg",0.82));
+  }
+  function viaImgTag(){
+    var reader=new FileReader();
+    reader.onerror=function(){errCb&&errCb()};
+    reader.onload=function(){
+      var img=new Image();
+      img.onerror=function(){errCb&&errCb()};
+      img.onload=function(){draw(img,img.width,img.height)};
+      img.src=reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+  // createImageBitmap with imageOrientation:"from-image" applies the photo's EXIF
+  // rotation automatically (plain <img>+canvas draws phone photos sideways otherwise)
+  if(window.createImageBitmap){
+    createImageBitmap(file,{imageOrientation:"from-image"}).then(function(bmp){
+      draw(bmp,bmp.width,bmp.height);
+    }).catch(viaImgTag);
+  }else{
+    viaImgTag();
+  }
+}
+
+/* ============================================================
+   3 · leveling & badges
+   ============================================================ */
+function xpForLevel(l){ // cumulative xp needed to REACH level l (l>=1 => 0)
+  var total=0; for(var i=1;i<l;i++) total += 100 + (i-1)*60; return total;
+}
+function levelInfo(xp){
+  var l=1; while(xp>=xpForLevel(l+1)) l++;
+  var cur=xpForLevel(l), next=xpForLevel(l+1);
+  return {level:l, cur:cur, next:next, into:xp-cur, span:next-cur, pct:Math.min(100,Math.round((xp-cur)/(next-cur)*100))};
+}
+// Achievements: each has a condition (test) and a coin reward you can claim once the condition is met.
+var BADGE_DEFS=[
+ {id:"first", ico:"🎯", de:"Erste Quest", en:"First quest", dDe:"Schließe deine erste Quest ab.", dEn:"Complete your first quest.", reward:50, test:function(u){return u.completed.length>=1}},
+ {id:"explorer",ico:"🧭", de:"Entdecker", en:"Explorer", dDe:"Schließe 5 Quests ab.", dEn:"Complete 5 quests.", reward:120, test:function(u){return u.completed.length>=5}},
+ {id:"veteran",ico:"⚔️", de:"Veteran", en:"Veteran", dDe:"Schließe 15 Quests ab.", dEn:"Complete 15 quests.", reward:300, test:function(u){return u.completed.length>=15}},
+ {id:"maker",  ico:"🎨", de:"Schöpfer", en:"Maker", dDe:"Erstelle eine eigene Quest.", dEn:"Create your own quest.", reward:80, test:function(u){return u.created>=1}},
+ {id:"social", ico:"🤝", de:"Sozial", en:"Social", dDe:"Folge 3 Personen.", dEn:"Follow 3 people.", reward:80, test:function(u){return u.following.length>=3}},
+ {id:"epic",   ico:"💜", de:"Episch", en:"Epic run", dDe:"Schließe eine epische Quest ab.", dEn:"Complete an epic quest.", reward:150, test:function(u){return u.rarHits.epic>=1}},
+ {id:"legend", ico:"👑", de:"Legende", en:"Legend", dDe:"Schließe eine legendäre Quest ab.", dEn:"Complete a legendary quest.", reward:250, test:function(u){return u.rarHits.legendary>=1}},
+ {id:"lvl5",   ico:"⭐", de:"Level 5", en:"Level 5", dDe:"Erreiche Level 5.", dEn:"Reach level 5.", reward:150, test:function(u){return levelInfo(u.xp).level>=5}},
+ {id:"lvl10",  ico:"🌟", de:"Level 10", en:"Level 10", dDe:"Erreiche Level 10.", dEn:"Reach level 10.", reward:400, test:function(u){return levelInfo(u.xp).level>=10}},
+ {id:"streak", ico:"🔥", de:"Serie 3", en:"Streak 3", dDe:"Halte eine 3-Tage-Serie.", dEn:"Keep a 3-day streak.", reward:120, test:function(u){return (u.streak||0)>=3}},
+ {id:"pro",    ico:"💎", de:"Pro", en:"Pro", dDe:"Schalte Side Quests Pro frei.", dEn:"Unlock Side Quests Pro.", reward:200, test:function(u){return !!u.pro}},
+ {id:"rich",   ico:"🏆", de:"1000 XP", en:"1000 XP", dDe:"Sammle 1000 XP.", dEn:"Earn 1000 XP.", reward:300, test:function(u){return u.xp>=1000}},
+ {id:"petowner", ico:"🐾", de:"Tierfreund", en:"Pet friend", dDe:"Kaufe dein erstes Pet.", dEn:"Buy your first pet.", reward:100, test:function(u){return (u.pets||[]).length>=1}},
+ {id:"collector", ico:"🎒", de:"Sammler", en:"Collector", dDe:"Besitze 3 Pets.", dEn:"Own 3 pets.", reward:250, test:function(u){return (u.pets||[]).length>=3}},
+ {id:"stylist", ico:"🖼️", de:"Stilist", en:"Stylist", dDe:"Rüste ein Banner oder Wappen aus.", dEn:"Equip a banner or crest.", reward:120, test:function(u){return (u.activeBanner&&u.activeBanner!=="none")||(u.activeCrest&&u.activeCrest!=="none")}},
+ {id:"wealthy", ico:"💰", de:"Wohlhabend", en:"Wealthy", dDe:"Besitze 5000 Münzen gleichzeitig.", dEn:"Hold 5000 coins at once.", reward:250, test:function(u){return (u.coins||0)>=5000}},
+ // --- quest milestones ---
+ {id:"quests10", ico:"🗺️", de:"Wegbereiter", en:"Trailblazer", dDe:"Schließe 10 Quests ab.", dEn:"Complete 10 quests.", reward:220, test:function(u){return u.completed.length>=10}},
+ {id:"quests25", ico:"🏕️", de:"Abenteurer", en:"Adventurer", dDe:"Schließe 25 Quests ab.", dEn:"Complete 25 quests.", reward:500, test:function(u){return u.completed.length>=25}},
+ {id:"quests50", ico:"🎖️", de:"Questmeister", en:"Quest master", dDe:"Schließe 50 Quests ab.", dEn:"Complete 50 quests.", reward:900, test:function(u){return u.completed.length>=50}},
+ {id:"quests100", ico:"🏅", de:"Quest-Legende", en:"Quest legend", dDe:"Schließe 100 Quests ab.", dEn:"Complete 100 quests.", reward:2000, test:function(u){return u.completed.length>=100}},
+ // --- xp milestones ---
+ {id:"xp2500", ico:"✨", de:"2500 XP", en:"2500 XP", dDe:"Sammle 2500 XP.", dEn:"Earn 2500 XP.", reward:500, test:function(u){return u.xp>=2500}},
+ {id:"xp5000", ico:"💫", de:"5000 XP", en:"5000 XP", dDe:"Sammle 5000 XP.", dEn:"Earn 5000 XP.", reward:1000, test:function(u){return u.xp>=5000}},
+ // --- level milestones ---
+ {id:"lvl15", ico:"🌠", de:"Level 15", en:"Level 15", dDe:"Erreiche Level 15.", dEn:"Reach level 15.", reward:700, test:function(u){return levelInfo(u.xp).level>=15}},
+ {id:"lvl20", ico:"☄️", de:"Level 20", en:"Level 20", dDe:"Erreiche Level 20.", dEn:"Reach level 20.", reward:1200, test:function(u){return levelInfo(u.xp).level>=20}},
+ // --- streak milestones ---
+ {id:"streak7", ico:"🔥", de:"Serie 7", en:"Streak 7", dDe:"Halte eine 7-Tage-Serie.", dEn:"Keep a 7-day streak.", reward:300, test:function(u){return (u.streak||0)>=7}},
+ {id:"streak30", ico:"🌋", de:"Serie 30", en:"Streak 30", dDe:"Halte eine 30-Tage-Serie.", dEn:"Keep a 30-day streak.", reward:1500, test:function(u){return (u.streak||0)>=30}},
+ // --- rarity ---
+ {id:"rareHit", ico:"🔷", de:"Rar-Jäger", en:"Rare hunter", dDe:"Schließe eine rare Quest ab.", dEn:"Complete a rare quest.", reward:100, test:function(u){return u.rarHits.rare>=1}},
+ {id:"allRarities", ico:"🌈", de:"Allrounder", en:"All-rounder", dDe:"Schließe je eine Quest jeder Seltenheit ab.", dEn:"Complete a quest of every rarity.", reward:800, test:function(u){return u.rarHits.common>=1&&u.rarHits.uncommon>=1&&u.rarHits.rare>=1&&u.rarHits.epic>=1&&u.rarHits.legendary>=1}},
+ // --- creating ---
+ {id:"maker5", ico:"✏️", de:"Ideengeber", en:"Idea machine", dDe:"Erstelle 5 eigene Quests.", dEn:"Create 5 custom quests.", reward:300, test:function(u){return u.created>=5}},
+ {id:"maker10", ico:"🛠️", de:"Quest-Designer", en:"Quest designer", dDe:"Erstelle 10 eigene Quests.", dEn:"Create 10 custom quests.", reward:600, test:function(u){return u.created>=10}},
+ // --- social & groups ---
+ {id:"social10", ico:"🌟", de:"Beliebt", en:"Popular", dDe:"Folge 10 Personen.", dEn:"Follow 10 people.", reward:300, test:function(u){return u.following.length>=10}},
+ {id:"groupie", ico:"👥", de:"Teamplayer", en:"Team player", dDe:"Tritt einer Gruppe bei.", dEn:"Join a group.", reward:150, test:function(u){return (u.groups||[]).length>=1}},
+ // --- pets ---
+ {id:"pets5", ico:"🐾", de:"Kleiner Zoo", en:"Little zoo", dDe:"Besitze 5 Pets.", dEn:"Own 5 pets.", reward:600, test:function(u){return (u.pets||[]).length>=5}},
+ {id:"royalPet", ico:"🐉", de:"Edler Begleiter", en:"Noble companion", dDe:"Rüste ein Pro-Pet aus.", dEn:"Equip a Pro pet.", reward:400, test:function(u){var p=u.activePet?pet(u.activePet):null;return !!(p&&p.pro)}},
+ // --- cosmetics & shopping ---
+ {id:"themeOwner", ico:"🎨", de:"Designliebhaber", en:"Theme lover", dDe:"Kaufe ein App-Design.", dEn:"Buy an app theme.", reward:150, test:function(u){return (u.themes||[]).length>=1}},
+ {id:"decorator", ico:"🖌️", de:"Dekorateur", en:"Decorator", dDe:"Besitze ein Design, ein Banner und ein Wappen.", dEn:"Own a theme, a banner and a crest.", reward:700, test:function(u){return (u.themes||[]).length>=1&&(u.banners||[]).length>=1&&(u.crests||[]).length>=1}},
+ {id:"shopper", ico:"🛒", de:"Shopaholic", en:"Shopaholic", dDe:"Kaufe einen Gegenstand im Shop.", dEn:"Buy an item in the shop.", reward:120, test:function(u){return u.items&&Object.keys(u.items).length>=1}},
+ // --- coins ---
+ {id:"coins10k", ico:"🪙", de:"Reich", en:"Rich", dDe:"Besitze 10.000 Münzen gleichzeitig.", dEn:"Hold 10,000 coins at once.", reward:500, test:function(u){return (u.coins||0)>=10000}},
+ {id:"coins25k", ico:"💎", de:"Vermögend", en:"Loaded", dDe:"Besitze 25.000 Münzen gleichzeitig.", dEn:"Hold 25,000 coins at once.", reward:1000, test:function(u){return (u.coins||0)>=25000}}
+];
+function earnedBadges(u){var out=[];for(var i=0;i<BADGE_DEFS.length;i++)if(BADGE_DEFS[i].test(u))out.push(BADGE_DEFS[i].id);return out}
+function badgeDef(id){for(var i=0;i<BADGE_DEFS.length;i++)if(BADGE_DEFS[i].id===id)return BADGE_DEFS[i];return null}
+// claim an achievement's coin reward (once)
+function claimAchievement(id){
+  var u=state.user, def=badgeDef(id); if(!def)return;
+  if(!def.test(u))return;
+  if(!u.claimedAch)u.claimedAch=[];
+  if(u.claimedAch.indexOf(id)>=0)return;
+  u.claimedAch.push(id);
+  var reward=def.reward||0;
+  if(reward>0)u.coins=(u.coins||0)+reward;
+  buzz([16,40,24]); persist(); rerenderBody(); updateXPChip();
+  toast((state.settings.lang==="en"?"Achievement claimed":"Erfolg eingelöst")+(reward>0?" · +"+reward+" 🪙":""),def.ico);
+}
+// which achievements a leaderboard bot would have, derived deterministically from its level (for other-profile view)
+function botBadges(bot){
+  var fakeU={completed:{length:Math.floor(bot.xp/60)}, created:bot.xp>500?1:0,
+    following:{length:bot.xp>700?3:0}, rarHits:{epic:bot.xp>600?1:0, legendary:bot.xp>1200?1:0},
+    xp:bot.xp, streak:bot.xp>400?3:0, pro:bot.xp>1500, pets:{length:bot.xp>800?3:0},
+    coins:Math.floor(bot.xp/2), activeBanner:bot.xp>900?"aurora":"none", activeCrest:bot.xp>1000?"star":"none"};
+  return earnedBadges(fakeU);
+}
+
+/* ============================================================
+   4 · state
+   ============================================================ */
+var state=null; // {user, settings}
+function defaultSettings(){return {
+  lang:"de", theme:"dark", haptic:true, reduceMotion:false, unit:"m",
+  nDaily:true, nNear:true, nSocial:true, pPublic:true, pLoc:true
+}}
+function newUser(name,email,pw){
+  return {name:name, email:email, pw:pw, xp:0, pro:false,
+    quests:makeNearbyQuests(), custom:[], completed:[], created:0,
+    following:[], rarHits:{common:0,uncommon:0,rare:0,epic:0,legendary:0},
+    badgesSeen:[], streak:1, joined:Date.now(), interests:[], city:"",
+    coins:0, pets:[], activePet:null, bio:"", avatarImg:null, groups:[], items:{},
+    claimedAch:[], themes:[], banners:[], activeBanner:"none", crests:[], activeCrest:"none"};
+}
+function persist(){
+  if(!state||!state.user)return;
+  var acc=loadAccounts();
+  acc[state.user.email]=state.user;
+  saveAccounts(acc);
+  store.set("sq_settings_v1",JSON.stringify(state.settings));
+}
+
+/* ============================================================
+   5 · icons (inline svg)
+   ============================================================ */
+var IC={
+ logo:'<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a15 15 0 0 1 4 9 15 15 0 0 1-4 9 15 15 0 0 1-4-9 15 15 0 0 1 4-9z"/></svg>',
+ gear:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+ compass:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.2 7.8 13.4 13.4 7.8 16.2 10.6 10.6 16.2 7.8"/></svg>',
+ plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="5"/><path d="M12 8v8M8 12h8"/></svg>',
+ trophy:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8M12 17v4M7 4h10v4a5 5 0 0 1-10 0V4z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/></svg>',
+ user:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
+ pin:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.5 7-11a7 7 0 0 0-14 0c0 4.5 7 11 7 11z"/><circle cx="12" cy="10" r="2.4"/></svg>',
+ bolt:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 13h5l-1 9 9-12h-5l1-8z"/></svg>',
+ lock:'<svg viewBox="0 0 24 24" fill="none" stroke="var(--gold)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+ check:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg>',
+ crown:'<svg viewBox="0 0 24 24" fill="var(--gold)"><path d="M3 7l4 4 5-6 5 6 4-4-2 12H5L3 7z"/></svg>',
+ search:'search',
+ globe:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>',
+ palette:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3a9 9 0 1 0 0 18c1.6 0 2-1.3 1.2-2.2-.8-.9-.4-2.2 1-2.2H17a4 4 0 0 0 4-4c0-4.4-4-6.6-9-6.6z"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/></svg>',
+ vibrate:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="8" y="4" width="8" height="16" rx="2"/><path d="M4 9v6M20 9v6"/></svg>',
+ bell:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>',
+ eye:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+ out:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
+ trash:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/></svg>',
+ diamond:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6 3h12l4 6-10 12L2 9l4-6z"/><path d="M2 9h20M9 3 6 9l6 12M15 3l3 6-6 12"/></svg>',
+ pencil:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>',
+ camera:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.4"/></svg>',
+ image:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 16l-5.5-5.5L5 21"/></svg>',
+ shop:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12l1 12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>',
+ calendar:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>',
+ users:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><circle cx="17.5" cy="9" r="2.6"/><path d="M15.7 13a5 5 0 0 1 5.8 5"/></svg>',
+ chevronLeft:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+ chevronRight:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>',
+ mail:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>',
+ link:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></svg>',
+ discord:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19.3 5.3A17 17 0 0 0 15 4l-.2.4a13 13 0 0 1 3.8 1.2 13 13 0 0 0-11.2 0A13 13 0 0 1 11.2 4.4L11 4a17 17 0 0 0-4.3 1.3C4 9.3 3.3 13.2 3.6 17a17 17 0 0 0 5.2 2.6l.4-.6a11 11 0 0 1-1.8-.9l.4-.3a12 12 0 0 0 10.4 0l.4.3a11 11 0 0 1-1.8.9l.4.6A17 17 0 0 0 22 17c.4-4.4-.6-8.3-2.7-11.7zM9.5 14.7c-.8 0-1.5-.8-1.5-1.7s.7-1.7 1.5-1.7 1.5.8 1.5 1.7-.7 1.7-1.5 1.7zm5 0c-.8 0-1.5-.8-1.5-1.7s.7-1.7 1.5-1.7 1.5.8 1.5 1.7-.7 1.7-1.5 1.7z"/></svg>'
+};
+
+/* ---- Footer: legal (Impressum) + social links ----
+   Fill in LINKS below with your real URLs. Leave discord empty ("") to hide the Discord entry. */
+var LINKS={
+  email:"mw.businessweb@gmail.com",
+  linktree:"https://linktr.ee/",   // TODO: replace with your real Linktree URL
+  discord:""                        // set your Discord invite (e.g. "https://discord.gg/xxxx") to show it
+};
+// a link counts as "real" only if it's set and not left at the bare placeholder domain
+function linkReady(url){return !!url && url!=="https://linktr.ee/" && url!=="https://discord.gg/"}
+function appFooterHTML(){
+  var year=new Date().getFullYear();
+  var linktree = linkReady(LINKS.linktree)
+    ? '<a class="foot-link" href="'+esc(LINKS.linktree)+'" target="_blank" rel="noopener">'+IC.link+' Linktree</a>'
+    : '';
+  var discord = linkReady(LINKS.discord)
+    ? '<a class="foot-link" href="'+esc(LINKS.discord)+'" target="_blank" rel="noopener">'+IC.discord+' Discord</a>'
+    : '';
+  return '<footer class="app-foot">'+
+    '<div class="foot-links">'+
+      '<button class="foot-link" data-open-impressum>'+t("imprint")+'</button>'+
+      linktree+
+      '<a class="foot-link" href="mailto:'+esc(LINKS.email)+'">'+IC.mail+' '+t("contact")+'</a>'+
+      discord+
+    '</div>'+
+    '<div class="foot-copy">© '+year+' Side Quests · '+t("about")+'</div>'+
+  '</footer>';
+}
+function openImpressum(){
+  var linktreeRow = linkReady(LINKS.linktree)
+    ? '<br><b>Linktree:</b> <a href="'+esc(LINKS.linktree)+'" target="_blank" rel="noopener" style="color:var(--brand)">'+esc(LINKS.linktree)+'</a>'
+    : '';
+  var discordRow = linkReady(LINKS.discord)
+    ? '<br><b>Discord:</b> <a href="'+esc(LINKS.discord)+'" target="_blank" rel="noopener" style="color:var(--brand)">'+esc(LINKS.discord)+'</a>'
+    : '';
+  var html=''+
+   '<h2>'+t("imprint")+'</h2>'+
+   '<p class="sub">'+t("imprintSub")+'</p>'+
+   '<div class="set-group" style="padding:15px;display:block;font-size:13.5px;line-height:1.75">'+
+     '<b>Side Quests</b><br>'+t("imprintResp")+'<br><br>'+
+     '<b>'+t("email")+':</b> <a href="mailto:'+esc(LINKS.email)+'" style="color:var(--brand)">'+esc(LINKS.email)+'</a>'+
+     linktreeRow+
+     discordRow+
+   '</div>'+
+   '<p class="sub" style="font-size:11.5px">'+t("imprintDisclaimer")+'</p>'+
+   '<button class="btn btn-ghost" data-close-detail>'+t("cancel")+'</button>';
+  openSheet(html);
+  modalRoot.querySelector("[data-close-detail]").onclick=closeModal;
+}
+
+/* ============================================================
+   6 · haptics + toast
+   ============================================================ */
+function buzz(ms){try{if(state.settings.haptic && navigator.vibrate) navigator.vibrate(ms||18)}catch(e){}}
+var toastEl=document.getElementById("toast"),toastT=null;
+function toast(msg,accent){
+  toastEl.innerHTML=(accent?'<span class="tx">'+accent+'</span>':'')+'<span>'+msg+'</span>';
+  toastEl.classList.add("show");clearTimeout(toastT);
+  toastT=setTimeout(function(){toastEl.classList.remove("show")},2200);
+}
+
+/* ============================================================
+   7 · render helpers
+   ============================================================ */
+var app=document.getElementById("app");
+var current="quests";
+var profileMap=null, profileMarker=null;
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function qtext(q,f){var L=state.settings.lang;return q[f+"_"+L]||q[f+"_de"]}
+function qQuestion(q){var L=state.settings.lang;return q["q_"+L]||q.q_de||""}
+function questImgUrl(q){
+  var tag=q.img||cat(q.cat).img;
+  var seed=0; for(var i=0;i<String(q.id).length;i++)seed+=q.id.charCodeAt(i);
+  return "https://loremflickr.com/400/300/"+tag+"?lock="+seed;
+}
+function fmtDist(m){
+  if(state.settings.unit==="i"){var mi=m/1609;return mi<0.1?Math.round(m*3.28)+" ft":mi.toFixed(1)+" mi"}
+  return m>=1000?(m/1000).toFixed(1)+" km":m+" m";
+}
+
+/* apply theme + motion */
+var VALID_THEMES=["dark","light","sunset","ocean","forest","rose","coffee","neon","galaxy","royal"];
+function applyEnv(){
+  var th=state.settings.theme;
+  if(VALID_THEMES.indexOf(th)<0)th="dark";
+  document.documentElement.setAttribute("data-theme", th);
+  document.documentElement.lang=state.settings.lang;
+  document.body.style.setProperty("scroll-behavior", state.settings.reduceMotion?"auto":"smooth");
+}
+
+/* ---------- QUEST CARD ---------- */
+function questRewardPreview(q){
+  return {
+    xp: Math.round(rar(q.rar).xp*(1+petBonus("xp"))),
+    coins: Math.round((COINS[q.rar]||5)*(1+petBonus("coin")))
+  };
+}
+function questCardHTML(q,ctx){
+  var R=rar(q.rar), c=cat(q.cat);
+  var color=rarColor(q.rar);
+  var isPro = (state.user && state.user.pro) ? true : false;
+  var proLocked = R.pro && !isPro;
+  var reward=questRewardPreview(q);
+  var body='';
+  body+='<div class="qtop">';
+  body+='<span class="rar" style="--rc:'+color+'">'+t("rar_"+q.rar)+'</span>';
+  body+='<span class="qrewards">'+
+    '<span class="xp" style="--rc:'+color+'">'+IC.bolt+' +'+reward.xp+'</span>'+
+    '<span class="xp coins-pill" style="--rc:'+color+'">🪙 +'+reward.coins+'</span>'+
+  '</span>';
+  body+='</div>';
+  body+='<h3>'+esc(qtext(q,"t"))+'</h3>';
+  body+='<div class="desc">'+esc(qtext(q,"d"))+'</div>';
+  body+='<div class="qmeta">';
+  body+='<span>'+c.ico+' '+t("cat_"+q.cat)+'</span>';
+  body+='<span>'+IC.pin+' '+fmtDist(q.dist)+' '+t("away")+'</span>';
+  body+='</div>';
+  if(!proLocked){
+    body+='<div class="qact">';
+    if(q.state==="open"){
+      body+='<button class="qbtn accept" data-accept="'+q.id+'" data-ctx="'+ctx+'">'+t("accept")+'</button>';
+    }else if(q.state==="active"){
+      body+='<button class="qbtn done" style="--rc:'+color+'" data-complete="'+q.id+'" data-ctx="'+ctx+'">'+IC.check+' '+t("complete")+'</button>';
+      body+='<button class="qbtn drop" data-drop="'+q.id+'" data-ctx="'+ctx+'">'+t("drop")+'</button>';
+    }
+    body+='</div>';
+  }
+  var lock = proLocked
+    ? '<div class="lockmask">'+IC.lock+'<b>'+t("proLock")+'</b><span>'+t("proLockSub")+'</span><button class="btn btn-primary" data-open="pro" style="background:linear-gradient(135deg,var(--gold),#e59616);color:#1a1204">'+t("unlock")+'</button></div>'
+    : '';
+  var badge = q.state==="active" ? '<span class="badge-mini rar" style="--rc:'+color+'">'+t("active")+'</span>' : '';
+  var img='<img class="qimg" src="'+questImgUrl(q)+'" alt="" loading="lazy" onerror="this.style.display=\'none\'">';
+  return '<div class="qcard'+(proLocked?' locked':'')+'" style="--rc:'+color+'" data-tilt>'+img+badge+body+lock+'</div>';
+}
+
+/* ============================================================
+   8 · SCREENS
+   ============================================================ */
+function screenQuests(){
+  var u=state.user, sel=state._catFilter||"all", li=levelInfo(u.xp);
+  var chips='<button class="chip'+(sel==="all"?" on":"")+'" data-cat="all">'+t("all")+'</button>';
+  CATS.forEach(function(c){chips+='<button class="chip'+(sel===c.id?" on":"")+'" data-cat="'+c.id+'"><span class="cd" style="background:'+c.color+'"></span>'+t("cat_"+c.id)+'</button>'});
+  var list=u.quests.filter(function(q){return sel==="all"||q.cat===sel});
+  // active first, then quests matching the user's interests, then by distance
+  var interests=u.interests||[];
+  list.sort(function(a,b){
+    var o={active:0,open:1};
+    var sd=o[a.state]-o[b.state]; if(sd)return sd;
+    var ai=interests.indexOf(a.cat)>=0?0:1, bi=interests.indexOf(b.cat)>=0?0:1;
+    if(ai!==bi)return ai-bi;
+    return a.dist-b.dist;
+  });
+  var cards=list.map(function(q){return questCardHTML(q,"near")}).join("");
+  state._questMapList=list;
+
+  var modeToggle = list.length
+    ? ('<button class="link" data-toggle-swipe>'+(state._swipeMode?t("gridView"):t("swipeView"))+'</button>')
+    : '';
+  var listBody;
+  if(state._swipeMode && list.length){
+    if(state._swipeIndex>list.length-1)state._swipeIndex=list.length-1;
+    if(state._swipeIndex<0)state._swipeIndex=0;
+    var cur=list[state._swipeIndex];
+    listBody=''+
+     '<div class="swipe-stack"><div class="swipe-card" id="swipe-card">'+questCardHTML(cur,"near")+'</div></div>'+
+     '<div class="swipe-nav">'+
+       '<button class="icon-btn" data-swipe-prev'+(state._swipeIndex<=0?' disabled style="opacity:.4"':'')+'>'+IC.chevronLeft+'</button>'+
+       '<span class="swipe-progress">'+(state._swipeIndex+1)+' / '+list.length+'</span>'+
+       '<button class="icon-btn" data-swipe-next'+(state._swipeIndex>=list.length-1?' disabled style="opacity:.4"':'')+'>'+IC.chevronRight+'</button>'+
+     '</div>';
+  }else{
+    listBody='<div class="qgrid" style="margin-top:12px">'+cards+'</div>';
+  }
+
+  return ''+
+   '<div class="home-stats">'+
+     '<div class="home-stats-top">'+
+       '<span class="home-stats-level">'+t("lvl")+' '+li.level+'</span>'+
+       '<span class="home-stats-coins">🪙 '+(u.coins||0)+'</span>'+
+     '</div>'+
+     '<div class="xpbar"><i style="width:'+li.pct+'%"></i></div>'+
+     '<div class="xp-legend"><span>'+u.xp+' '+t("xp")+'</span><span>'+(li.next-u.xp)+' '+t("xp")+' '+t("nextLvl")+' '+(li.level+1)+'</span></div>'+
+   '</div>'+
+   '<div class="eyebrow">'+t("nearbySub")+'</div>'+
+   '<div class="sec-head" style="margin-top:0"><h2>'+t("nearby")+'</h2>'+
+     '<div style="display:flex;gap:14px;align-items:center">'+modeToggle+'<button class="link" data-reload>'+t("refresh")+'</button></div>'+
+   '</div>'+
+   '<div class="loc-map" id="quests-map"></div>'+
+   '<button class="btn btn-ghost" id="quests-map-btn" style="margin-bottom:16px">'+IC.pin+' '+t("locBtn")+'</button>'+
+   '<div class="chips">'+chips+'</div>'+
+   listBody;
+}
+
+function screenBoard(){
+  var u=state.user;
+  var canAdd = u.pro || u.custom.length < (3 + ((u.items&&u.items.extraSlot)||0));
+  var mine = u.custom.length
+    ? '<div class="qgrid">'+u.custom.map(function(q){return questCardHTML(q,"mine")}).join("")+'</div>'
+    : '<div class="empty"><div class="big">🗺️</div>'+t("noMine")+'</div>';
+  var catOpts=CATS.map(function(c){return '<option value="'+c.id+'">'+c.ico+' '+t("cat_"+c.id)+'</option>'}).join("");
+  var rarPick=RARITY.map(function(r){
+    if(r.pro && !u.pro) return '';
+    return '<button type="button" data-rar="'+r.id+'" class="rp'+(r.id==="uncommon"?" on":"")+'" style="--pc:'+rarColor(r.id)+'"><span class="cd" style="background:'+rarColor(r.id)+'"></span>'+t("rar_"+r.id)+'<br>+'+r.xp+'</button>';
+  }).join("");
+  var form='';
+  if(canAdd){
+    form=''+
+    '<div class="set-group" style="background:var(--surface);padding:16px;display:block">'+
+      '<div class="field"><label>'+t("qtitle")+'</label><input id="q-title" placeholder="'+t("qtitlePh")+'"></div>'+
+      '<div class="field"><label>'+t("qdesc")+'</label><input id="q-desc" placeholder="'+t("qdescPh")+'"></div>'+
+      '<div class="field"><label>'+t("qcat")+'</label><select id="q-cat">'+catOpts+'</select></div>'+
+      '<div class="field"><label>'+t("qrar")+'</label><div class="rarity-pick">'+rarPick+'</div></div>'+
+      '<div class="field"><label>'+t("qdist")+'</label><input id="q-dist" type="number" value="500" min="0"></div>'+
+      '<div class="field"><label>'+t("qquestion")+' <span style="color:var(--muted);font-weight:400">('+t("optional")+')</span></label><input id="q-question" placeholder="'+t("qquestionPh")+'"></div>'+
+      '<button class="btn btn-primary" data-savequest>'+t("save")+'</button>'+
+    '</div>';
+  }else{
+    form='<div class="pro-banner"><h3>'+IC.crown+' '+t("proTitle")+'</h3><p>'+t("freeLimit")+'</p><button class="btn" data-open="pro">'+t("goPro")+'</button></div>';
+  }
+  return ''+
+   '<div class="eyebrow">'+t("createSub")+'</div>'+
+   '<div class="sec-head" style="margin-top:0"><h2>'+t("createTitle")+'</h2></div>'+
+   form+
+   '<div class="sec-head"><h2>'+t("myQuests")+'</h2></div>'+
+   mine;
+}
+
+function screenShop(){
+  var u=state.user;
+  var cards=PETS.map(function(p){
+    var owned=(u.pets||[]).indexOf(p.id)>=0;
+    var equipped=u.activePet===p.id;
+    var locked=p.pro && !u.pro;
+    var price=shopPrice(p.price);
+    var canAfford=(u.coins||0)>=price;
+    var name=state.settings.lang==="en"?p.en:p.de;
+    var desc=state.settings.lang==="en"?p.dEn:p.dDe;
+    var effLabel="+"+p.pct+"% "+(p.kind==="xp"?t("xp"):t("coinsLabel"));
+    var actionBtn;
+    if(locked){
+      actionBtn='<button class="btn btn-primary" data-open="pro" style="background:linear-gradient(135deg,var(--gold),#e59616);color:#1a1204">'+t("unlock")+'</button>';
+    }else if(owned){
+      actionBtn=equipped
+        ? '<button class="btn btn-ghost" data-equip-pet="'+p.id+'">'+t("deactivate")+'</button>'
+        : '<button class="btn" data-equip-pet="'+p.id+'" style="background:linear-gradient(135deg,var(--ok),#2f8f66);color:#04140c">'+t("equip")+'</button>';
+    }else{
+      actionBtn='<button class="btn btn-primary" data-buy-pet="'+p.id+'"'+(canAfford?'':' disabled style="opacity:.5"')+'>'+t("buyPet")+' · 🪙'+price+'</button>';
+    }
+    return '<div class="pet-card'+(locked?' locked':'')+(equipped?' active':'')+'">'+
+      (equipped?'<span class="active-badge">'+IC.check+' '+t("active")+'</span>':'')+
+      (p.pro?'<span class="pro-chip">PRO</span>':'')+
+      '<div class="pet-ico">'+p.ico+'</div>'+
+      '<b>'+esc(p.nm||name)+'</b>'+
+      '<div class="pet-species">'+esc(name)+'</div>'+
+      '<div class="pet-desc">'+esc(desc)+'</div>'+
+      '<div class="pet-eff">'+effLabel+'</div>'+
+      actionBtn+
+    '</div>';
+  }).join("");
+
+  // ---- Themes ----
+  var themeCards=THEMES.filter(function(th){return th.price>0}).map(function(th){
+    var unlocked=themeUnlocked(th.id);
+    var active=state.settings.theme===th.css;
+    var locked=th.pro && !u.pro;
+    var price=shopPrice(th.price);
+    var canAfford=(u.coins||0)>=price;
+    var name=state.settings.lang==="en"?th.en:th.de;
+    var sw='<div class="theme-sw">'+th.sw.map(function(c){return '<span style="background:'+c+'"></span>'}).join("")+'</div>';
+    var actionBtn;
+    if(locked && !unlocked){
+      actionBtn='<button class="btn btn-primary" data-open="pro" style="background:linear-gradient(135deg,var(--gold),#e59616);color:#1a1204">'+t("unlock")+'</button>';
+    }else if(unlocked){
+      actionBtn=active
+        ? '<button class="btn btn-ghost" data-deactivate-theme>'+t("deactivate")+'</button>'
+        : '<button class="btn" data-use-theme="'+th.id+'" style="background:linear-gradient(135deg,var(--ok),#2f8f66);color:#04140c">'+t("equip")+'</button>';
+    }else{
+      actionBtn='<button class="btn btn-primary" data-buy-theme="'+th.id+'"'+(canAfford?'':' disabled style="opacity:.5"')+'>'+t("buyItem")+' · 🪙'+price+'</button>';
+    }
+    return '<div class="pet-card'+(locked&&!unlocked?' locked':'')+(active?' active':'')+'">'+
+      (active?'<span class="active-badge">'+IC.check+' '+t("active")+'</span>':'')+
+      (th.pro?'<span class="pro-chip">PRO</span>':'')+
+      sw+'<b>'+esc(name)+'</b>'+
+      '<div class="pet-desc">'+t("themeCardSub")+'</div>'+
+      actionBtn+
+    '</div>';
+  }).join("");
+
+  // ---- Banners ----
+  var bannerCards=BANNERS.filter(function(b){return b.price>0}).map(function(b){
+    var owned=bannerOwned(b.id);
+    var active=u.activeBanner===b.id;
+    var locked=b.pro && !u.pro;
+    var price=shopPrice(b.price);
+    var canAfford=(u.coins||0)>=price;
+    var name=state.settings.lang==="en"?b.en:b.de;
+    var actionBtn;
+    if(locked && !owned){
+      actionBtn='<button class="btn btn-primary" data-open="pro" style="background:linear-gradient(135deg,var(--gold),#e59616);color:#1a1204">'+t("unlock")+'</button>';
+    }else if(owned){
+      actionBtn=active
+        ? '<button class="btn btn-ghost" data-equip-banner="'+b.id+'">'+t("deactivate")+'</button>'
+        : '<button class="btn" data-equip-banner="'+b.id+'" style="background:linear-gradient(135deg,var(--ok),#2f8f66);color:#04140c">'+t("equip")+'</button>';
+    }else{
+      actionBtn='<button class="btn btn-primary" data-buy-banner="'+b.id+'"'+(canAfford?'':' disabled style="opacity:.5"')+'>'+t("buyItem")+' · 🪙'+price+'</button>';
+    }
+    return '<div class="pet-card'+(locked&&!owned?' locked':'')+(active?' active':'')+'">'+
+      (active?'<span class="active-badge">'+IC.check+' '+t("active")+'</span>':'')+
+      (b.pro?'<span class="pro-chip">PRO</span>':'')+
+      '<div class="banner-prev" style="background:'+b.bg+'"></div>'+
+      '<b>'+esc(name)+'</b>'+
+      '<div class="pet-desc">'+t("bannerCardSub")+'</div>'+
+      actionBtn+
+    '</div>';
+  }).join("");
+
+  // ---- Crests / Wappen ----
+  var crestCards=CRESTS.filter(function(c){return c.price>0}).map(function(c){
+    var owned=crestOwned(c.id);
+    var active=u.activeCrest===c.id;
+    var locked=c.pro && !u.pro;
+    var price=shopPrice(c.price);
+    var canAfford=(u.coins||0)>=price;
+    var name=state.settings.lang==="en"?c.en:c.de;
+    var actionBtn;
+    if(locked && !owned){
+      actionBtn='<button class="btn btn-primary" data-open="pro" style="background:linear-gradient(135deg,var(--gold),#e59616);color:#1a1204">'+t("unlock")+'</button>';
+    }else if(owned){
+      actionBtn=active
+        ? '<button class="btn btn-ghost" data-equip-crest="'+c.id+'">'+t("deactivate")+'</button>'
+        : '<button class="btn" data-equip-crest="'+c.id+'" style="background:linear-gradient(135deg,var(--ok),#2f8f66);color:#04140c">'+t("equip")+'</button>';
+    }else{
+      actionBtn='<button class="btn btn-primary" data-buy-crest="'+c.id+'"'+(canAfford?'':' disabled style="opacity:.5"')+'>'+t("buyItem")+' · 🪙'+price+'</button>';
+    }
+    return '<div class="pet-card'+(locked&&!owned?' locked':'')+(active?' active':'')+'">'+
+      (active?'<span class="active-badge">'+IC.check+' '+t("active")+'</span>':'')+
+      (c.pro?'<span class="pro-chip">PRO</span>':'')+
+      '<div class="pet-ico">'+c.ico+'</div>'+
+      '<b>'+esc(name)+'</b>'+
+      '<div class="pet-desc">'+t("crestCardSub")+'</div>'+
+      actionBtn+
+    '</div>';
+  }).join("");
+
+  var itemCards=ITEMS.map(function(it){
+    var owned=(u.items||{})[it.id];
+    var name=state.settings.lang==="en"?it.en:it.de;
+    var desc=state.settings.lang==="en"?it.dEn:it.dDe;
+    var price=shopPrice(it.price);
+    var canAfford=(u.coins||0)>=price;
+    var actionBtn;
+    if(it.type==="unlock" && owned){
+      actionBtn='<button class="btn" disabled style="background:linear-gradient(135deg,var(--ok),#2f8f66);color:#04140c;opacity:1">'+IC.check+' '+t("unlocked")+'</button>';
+    }else{
+      actionBtn='<button class="btn btn-primary" data-buy-item="'+it.id+'"'+(canAfford?'':' disabled style="opacity:.5"')+'>'+t("buyItem")+' · 🪙'+price+'</button>';
+    }
+    var ownedBadge = (it.type!=="unlock" && owned) ? ('<div class="pet-eff">'+t("owned")+': '+owned+'</div>') : '';
+    return '<div class="pet-card">'+
+      '<div class="pet-ico">'+it.ico+'</div>'+
+      '<b>'+esc(name)+'</b>'+
+      '<div class="pet-desc">'+esc(desc)+'</div>'+
+      ownedBadge+
+      actionBtn+
+    '</div>';
+  }).join("");
+  // Pro shop discount: promote it to free users, confirm it for Pro members
+  var discPromo = u.pro
+    ? '<div class="shop-disc active"><span class="sd-ico">💎</span><div class="sd-txt"><b>'+t("proDiscountActive")+'</b><small>'+t("proDiscountActiveSub")+'</small></div></div>'
+    : '<div class="shop-disc" data-open="pro"><span class="sd-ico">💎</span><div class="sd-txt"><b>'+t("proDiscountPromo")+'</b><small>'+t("proDiscountPromoSub")+'</small></div><span class="sd-cta">'+t("goPro")+'</span></div>';
+  return ''+
+   '<div class="eyebrow">'+t("shopSub")+'</div>'+
+   '<div class="sec-head" style="margin-top:0"><h2>'+t("shopTitle")+'</h2><button type="button" class="tb-chip tb-coins" data-buy-coins style="position:static;cursor:pointer"><span class="tb-ico">🪙</span>'+fmtCoins(u.coins||0)+'</button></div>'+
+   '<p class="sub" style="margin:-8px 0 14px">'+t("coinsHint")+'</p>'+
+   '<button class="btn btn-primary buy-coins-btn" data-buy-coins style="margin-bottom:16px">🪙 '+t("buyCoins")+'</button>'+
+   discPromo+
+   '<div class="sec-head"><h2>🐾 '+t("petsTitle")+'</h2></div>'+
+   '<div class="pet-grid">'+cards+'</div>'+
+   '<div class="sec-head"><h2>🎨 '+t("themesTitle")+'</h2></div>'+
+   '<div class="pet-grid">'+themeCards+'</div>'+
+   '<div class="sec-head"><h2>🖼️ '+t("bannersTitle")+'</h2></div>'+
+   '<div class="pet-grid">'+bannerCards+'</div>'+
+   '<div class="sec-head"><h2>🛡️ '+t("crestsTitle")+'</h2></div>'+
+   '<div class="pet-grid">'+crestCards+'</div>'+
+   '<div class="sec-head"><h2>⚡ '+t("itemsTitle")+'</h2></div>'+
+   '<div class="pet-grid">'+itemCards+'</div>';
+}
+
+function leaderboardRows(){
+  var u=state.user;
+  var me={id:"me",name:u.name,xp:u.xp,me:true};
+  var rows=BOTS.concat([me]);
+  rows.sort(function(a,b){return b.xp-a.xp});
+  var q=(state._search||"").toLowerCase();
+  return rows.map(function(r,i){
+    if(q && r.name.toLowerCase().indexOf(q)<0) return "";
+    var rank=i+1;
+    var fol=u.following.indexOf(r.id)>=0;
+    var btn=r.me?'<span class="follow-btn" style="opacity:.6;cursor:default">'+t("you")+'</span>'
+      :'<button class="follow-btn'+(fol?" on":"")+'" data-follow="'+r.id+'">'+(fol?t("following"):t("follow"))+'</button>';
+    return '<div class="lb-row'+(r.me?" me":"")+'"'+(r.me?'':' data-view-user="'+r.id+'" style="cursor:pointer"')+'>'+
+      '<span class="lb-rank'+(rank<=3?" top":"")+'">'+rank+'</span>'+
+      avatarHTML(r.me?u.avatarImg:null,avColor(r.name),initials(r.name))+
+      '<span class="lb-name"><b>'+esc(r.name)+(r.me&&u.pro?' '+IC.crown:'')+'</b><small>'+r.xp+' '+t("xp")+' · '+t("lvl")+' '+levelInfo(r.xp).level+'</small></span>'+
+      btn+'</div>';
+  }).join("");
+}
+function screenRank(){
+  return ''+
+   '<div class="eyebrow">'+t("rankSub")+'</div>'+
+   '<div class="sec-head" style="margin-top:0"><h2>'+t("rankTitle")+'</h2></div>'+
+   '<input class="search" id="lb-search" placeholder="'+t("searchPeople")+'" value="'+esc(state._search||"")+'" '+
+     'style="background-image:url(\'data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2218%22 height=%2218%22 fill=%22none%22 stroke=%22%238B95A3%22 stroke-width=%222%22><circle cx=%228%22 cy=%228%22 r=%225.5%22/><path d=%22M13 13l4 4%22 stroke-linecap=%22round%22/></svg>\')">'+
+   '<div id="lb-list">'+leaderboardRows()+'</div>';
+}
+
+function screenEvents(){
+  var rows=currentEvents().map(eventRowHTML).join("");
+  var liveHeadInner = state._eventCity
+    ? '<span class="pulse-dot"></span>'+t("eventsLive")+' · <b>'+esc(state._eventCity)+'</b> · '+t("eventsDaily")
+    : t("eventsEnableLoc");
+  return ''+
+   '<div class="eyebrow">'+t("eventsSub")+'</div>'+
+   '<div class="sec-head" style="margin-top:0"><h2>'+t("eventsTitle")+'</h2><button class="link" id="events-refresh">'+t("refresh")+'</button></div>'+
+   '<div id="events-live-head" class="events-live'+(state._eventCity?'':' off')+'">'+liveHeadInner+'</div>'+
+   '<div class="loc-map" id="events-map"></div>'+
+   '<button class="btn btn-ghost" id="events-map-btn" style="margin-bottom:16px">'+IC.pin+' '+(state._eventCity?t("eventsUpdate"):t("locBtn"))+'</button>'+
+   rows;
+}
+
+function groupRowHTML(g){
+  return '<div class="lb-row">'+
+    '<span class="avatar" style="background:'+avColor(g.name)+'">'+initials(g.name)+'</span>'+
+    '<span class="lb-name"><b>'+esc(g.name)+'</b><small>'+g.members.length+' '+t("members")+' · '+t("groupCode")+': '+g.code+'</small></span>'+
+    '<button class="follow-btn" data-leave-group="'+g.code+'">'+t("leaveGroup")+'</button>'+
+  '</div>';
+}
+function discoverRowHTML(g){
+  return '<div class="lb-row">'+
+    '<span class="avatar" style="background:'+avColor(g.name)+'">'+initials(g.name)+'</span>'+
+    '<span class="lb-name"><b>'+esc(g.name)+'</b><small>'+g.members.length+' '+t("members")+'</small></span>'+
+    '<button class="follow-btn" data-join-group="'+g.code+'">'+t("joinShort")+'</button>'+
+  '</div>';
+}
+function screenGroups(){
+  var u=state.user;
+  var mine=myGroups();
+  var mineList = mine.length
+    ? mine.map(groupRowHTML).join("")
+    : '<div class="empty" style="padding:20px 12px"><div class="big">👥</div>'+t("noGroups")+'</div>';
+  var allGroups=loadGroups();
+  var discover=Object.keys(allGroups).map(function(c){return allGroups[c]})
+    .filter(function(g){return g.public && (u.groups||[]).indexOf(g.code)<0});
+  var discoverList = discover.length
+    ? discover.map(discoverRowHTML).join("")
+    : '<div class="empty" style="padding:20px 12px"><div class="big">🔍</div>'+t("noPublicGroups")+'</div>';
+  return ''+
+   '<div class="eyebrow">'+t("groupsSub")+'</div>'+
+   '<div class="sec-head" style="margin-top:0"><h2>'+t("myGroupsTitle")+'</h2></div>'+
+   mineList+
+   '<div style="display:flex;gap:10px;margin:12px 0 26px">'+
+     '<button class="btn btn-primary" data-open-creategroup style="flex:1">'+t("createGroup")+'</button>'+
+     '<button class="btn btn-ghost" data-open-joingroup style="flex:1">'+t("joinGroup")+'</button>'+
+   '</div>'+
+   '<div class="sec-head"><h2>'+t("discoverGroups")+'</h2></div>'+
+   discoverList;
+}
+
+// Achievement grid: claimable (met & unclaimed) shows a claim button; claimed shows as earned; locked greyed.
+function achievementGridHTML(u,readOnly){
+  return BADGE_DEFS.map(function(b){
+    var met=b.test(u);
+    var claimed=(u.claimedAch||[]).indexOf(b.id)>=0;
+    var name=state.settings.lang==="en"?b.en:b.de;
+    var desc=state.settings.lang==="en"?b.dEn:b.dDe;
+    var cls=met?(claimed?"got claimed":"got claimable"):"";
+    var status='';
+    if(!readOnly && met && !claimed){
+      status='<button class="ach-claim" data-claim-ach="'+b.id+'">'+t("claim")+(b.reward>0?' +'+b.reward+' 🪙':'')+'</button>';
+    }else if(claimed){
+      status='<span class="ach-status done">'+IC.check+' '+t("claimed")+'</span>';
+    }else if(met && readOnly){
+      status='<span class="ach-status done">'+IC.check+'</span>';
+    }else{
+      status='<span class="ach-status">'+(b.reward>0?'🪙 '+b.reward:'')+'</span>';
+    }
+    return '<div class="ach-row '+cls+'">'+
+      '<span class="ach-ico">'+b.ico+'</span>'+
+      '<span class="ach-lab"><b>'+esc(name)+'</b><small>'+esc(desc)+'</small></span>'+
+      status+
+    '</div>';
+  }).join("");
+}
+function screenProfile(){
+  var u=state.user, li=levelInfo(u.xp), badges=earnedBadges(u);
+  var claimable=BADGE_DEFS.filter(function(b){return b.test(u)&&(u.claimedAch||[]).indexOf(b.id)<0&&(b.reward||0)>0}).length;
+  var pro = u.pro
+    ? '<div class="pro-banner pro-active"><h3>'+IC.check+' '+t("proActive")+'</h3><p>'+t("proActiveText")+'</p><button class="btn btn-ghost" style="width:auto;padding:10px 18px;position:relative" data-open="pro">'+t("managePro")+'</button></div>'
+    : '<div class="pro-banner"><h3>'+IC.crown+' '+t("proTitle")+'</h3><p>'+t("proText")+'</p><button class="btn" data-open="pro">'+t("goPro")+'</button></div>';
+  var achGrid=achievementGridHTML(u,false);
+  var hist=u.completed.slice().reverse().slice(0,12).map(function(h){
+    return '<div class="hist-row"><span class="cd" style="background:'+rarColor(h.rar)+'"></span><b>'+esc(h.title)+'</b><span class="mono">+'+h.xp+'</span></div>';
+  }).join("");
+  if(!hist) hist='<div class="empty"><div class="big">📜</div>'+t("noHistory")+'</div>';
+  var ringPct=li.pct, C=2*Math.PI*44;
+  var ring='<div class="pfp-ring"><svg viewBox="0 0 96 96">'+
+      '<circle cx="48" cy="48" r="44" fill="none" stroke="rgba(255,255,255,.25)" stroke-width="6"/>'+
+      '<circle cx="48" cy="48" r="44" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" '+
+        'stroke-dasharray="'+C+'" stroke-dashoffset="'+(C*(1-ringPct/100))+'"/>'+
+      '</svg>'+avatarHTML(u.avatarImg,(u.pro?'linear-gradient(140deg,var(--gold),#e59616)':avColor(u.name)),initials(u.name))+'</div>';
+  var banner=findBanner(u.activeBanner||"none");
+  var crestIco=activeCrestIco(u);
+  return ''+
+   '<div class="profile-head has-banner" style="background:'+banner.bg+'">'+ring+
+     '<h2>'+esc(u.name)+(crestIco?' <span class="crest-ico">'+crestIco+'</span>':'')+(u.pro?' <span class="pro-chip">PRO</span>':'')+'</h2>'+
+     (u.bio?'<div class="profile-bio">'+esc(u.bio)+'</div>':'')+
+     '<div class="lvl">'+t("lvl")+' '+li.level+' · '+u.xp+' '+t("xp")+' · 🪙 '+(u.coins||0)+'</div>'+
+     '<button class="btn btn-ghost" data-open-editprofile style="width:auto;padding:8px 18px;margin-top:10px;font-size:13px">'+IC.pencil+' '+t("editProfile")+'</button>'+
+   '</div>'+
+   '<div class="xpbar"><i style="width:'+li.pct+'%"></i></div>'+
+   '<div class="xp-legend"><span>'+t("lvl")+' '+li.level+'</span><span>'+(li.next-u.xp)+' '+t("xp")+' '+t("nextLvl")+' '+(li.level+1)+'</span></div>'+
+   '<div class="stat-grid">'+
+     '<div class="stat"><b>'+u.completed.length+'</b><span>'+t("stats_done")+'</span></div>'+
+     '<div class="stat"><b>'+badges.length+'</b><span>'+t("stats_badges")+'</span></div>'+
+     '<div class="stat"><b>'+u.following.length+'</b><span>'+t("stats_follow")+'</span></div>'+
+   '</div>'+
+   '<div class="sec-head" style="margin-top:0"><h2>'+t("locTitle")+'</h2></div>'+
+   '<div class="loc-map" id="loc-map"></div>'+
+   '<button class="btn btn-ghost" id="loc-btn" style="margin-bottom:18px">'+IC.pin+' '+t("locBtn")+'</button>'+
+   pro+
+   '<div class="sec-head"><h2>'+t("achievements")+'</h2>'+(claimable?'<span class="ach-count">'+claimable+' '+t("claimable")+'</span>':'')+'</div>'+
+   '<div class="ach-grid">'+achGrid+'</div>'+
+   '<div class="sec-head"><h2>'+t("history")+'</h2></div>'+
+   '<div>'+hist+'</div>';
+}
+// read-only profile view for other users (leaderboard bots): shows their achievements
+function openUserProfile(botId){
+  var bot=BOTS.filter(function(b){return b.id===botId})[0];
+  if(!bot){ // could be a followed id without a bot record
+    return;
+  }
+  var li=levelInfo(bot.xp);
+  var got=botBadges(bot);
+  var fakeU={completed:{length:Math.floor(bot.xp/60)}, created:bot.xp>500?1:0,
+    following:{length:bot.xp>700?3:0}, rarHits:{epic:bot.xp>600?1:0, legendary:bot.xp>1200?1:0},
+    xp:bot.xp, streak:bot.xp>400?3:0, pro:bot.xp>1500, pets:{length:bot.xp>800?3:0},
+    coins:Math.floor(bot.xp/2), activeBanner:bot.xp>900?"aurora":"none", activeCrest:bot.xp>1000?"star":"none",
+    claimedAch:got};
+  var banner=findBanner(fakeU.activeBanner);
+  var crestIco=activeCrestIco(fakeU);
+  var html=''+
+   '<div class="profile-head has-banner" style="background:'+banner.bg+';border-radius:18px;margin:-8px -18px 16px;padding:24px 18px">'+
+     '<span class="avatar" style="width:72px;height:72px;border-radius:22px;font-size:26px;background:'+avColor(bot.name)+'">'+initials(bot.name)+'</span>'+
+     '<h2 style="margin-top:12px">'+esc(bot.name)+(crestIco?' <span class="crest-ico">'+crestIco+'</span>':'')+(fakeU.pro?' <span class="pro-chip">PRO</span>':'')+'</h2>'+
+     '<div class="lvl">'+t("lvl")+' '+li.level+' · '+bot.xp+' '+t("xp")+'</div>'+
+   '</div>'+
+   '<div class="sec-head" style="margin-top:0"><h2>'+t("achievements")+'</h2><span class="ach-count">'+got.length+'/'+BADGE_DEFS.length+'</span></div>'+
+   '<div class="ach-grid">'+achievementGridHTML(fakeU,true)+'</div>'+
+   '<button class="btn btn-ghost" data-close-detail style="margin-top:14px">'+t("cancel")+'</button>';
+  openSheet(html);
+  modalRoot.querySelector("[data-close-detail]").onclick=closeModal;
+}
+
+/* ---------- shell ---------- */
+function tabBtn(id,icon,label){
+  return '<button class="tab'+(current===id?" on":"")+'" data-tab="'+id+'">'+icon+'<span>'+label+'</span></button>';
+}
+function renderApp(){
+  applyEnv();
+  app.classList.add("shell");
+  var titles={quests:"Side Quests",board:t("createTitle"),shop:t("shopTitle"),events:t("eventsTitle"),groups:t("groupsTitle"),rank:t("rankTitle"),profile:t("t_profile")};
+  var body;
+  if(current==="quests")body=screenQuests();
+  else if(current==="board")body=screenBoard();
+  else if(current==="shop")body=screenShop();
+  else if(current==="events")body=screenEvents();
+  else if(current==="groups")body=screenGroups();
+  else if(current==="rank")body=screenRank();
+  else body=screenProfile();
+  var li=levelInfo(state.user.xp);
+  app.innerHTML=''+
+   '<div class="topbar">'+
+     '<div class="tb-top">'+
+       '<div class="tb-id">'+
+         '<span class="tb-logo">'+IC.logo+'</span>'+
+         '<div class="tb-id-text">'+
+           '<div class="tb-title">'+esc(titles[current])+'</div>'+
+           '<div class="tb-sub">'+t("lvl")+' '+li.level+'</div>'+
+         '</div>'+
+       '</div>'+
+       '<div class="tb-stats">'+
+         (state.user.pro?'<span class="pro-chip">PRO</span>':'')+
+         '<button type="button" class="tb-chip tb-coins" data-buy-coins style="cursor:pointer"><span class="tb-ico">🪙</span>'+(state.user.coins||0)+'</button>'+
+         '<span class="tb-chip tb-xp"><span class="dot"></span>'+state.user.xp+'</span>'+
+         '<button class="icon-btn" data-open="settings">'+IC.gear+'</button>'+
+       '</div>'+
+     '</div>'+
+     (state.settings.pLoc?eventsTickerHTML():'')+
+   '</div>'+
+   '<div class="screen"><div class="pad fade-in" id="screen-body">'+body+appFooterHTML()+'</div></div>'+
+   '<div class="tabbar">'+
+     tabBtn("quests",IC.compass,t("t_quests"))+
+     tabBtn("board",IC.plus,t("t_board"))+
+     tabBtn("shop",IC.shop,t("t_shop"))+
+     tabBtn("events",IC.calendar,t("t_events"))+
+     tabBtn("groups",IC.users,t("t_groups"))+
+     tabBtn("rank",IC.trophy,t("t_rank"))+
+     tabBtn("profile",IC.user,t("t_profile"))+
+   '</div>';
+  wireApp();
+  renderSideAd();
+}
+
+/* ---------- AUTH screen ---------- */
+var authMode="login";
+function renderAuth(){
+  applyEnv();
+  app.classList.remove("shell");
+  var s=state.settings.lang;
+  var demoCard=questCardHTML({id:"demo",cat:"mut",rar:"legendary",t_de:"Bühnenmoment",t_en:"Take the stage",d_de:"Tu etwas mutig Sichtbares vor anderen.",d_en:"Do something bravely visible in front of others.",dist:340,state:"open"},"demo");
+  var form = authMode==="register"
+   ? '<div class="field"><label>'+t("name")+'</label><input id="a-name" autocomplete="name"></div>'
+   : '';
+  app.innerHTML=''+
+   '<div class="auth">'+
+     '<div class="brand-mark"><span class="glyph">'+IC.logo+'</span><h1>Side Quests</h1></div>'+
+     '<p class="tagline">'+t("tagline")+'</p>'+
+     '<div class="hero-card">'+demoCard+'</div>'+
+     '<div class="auth-box">'+
+       '<div class="seg"><button class="'+(authMode==="login"?"on":"")+'" data-mode="login">'+t("login")+'</button>'+
+         '<button class="'+(authMode==="register"?"on":"")+'" data-mode="register">'+t("register")+'</button></div>'+
+       form+
+       '<div class="field"><label>'+t("email")+'</label><input id="a-email" type="email" autocomplete="email"></div>'+
+       '<div class="field"><label>'+t("pw")+'</label><input id="a-pw" type="password" autocomplete="current-password"></div>'+
+       '<div class="err" id="a-err"></div>'+
+       '<button class="btn btn-primary" data-auth>'+(authMode==="login"?t("login"):t("createAcc"))+'</button>'+
+       '<div class="auth-alt">'+
+         (authMode==="login"
+           ? t("noAcc")+' <button data-mode="register">'+t("register")+'</button>'
+           : t("haveAcc")+' <button data-mode="login">'+t("login")+'</button>')+
+       '</div>'+
+     '</div>'+
+     '<div style="text-align:center;margin-top:16px"><button class="link" style="color:var(--muted);font-size:13px;font-weight:600" data-lang>'+(s==="de"?"English":"Deutsch")+'</button></div>'+
+   '</div>';
+  wireAuth();
+  renderSideAd();
+}
+
+/* ============================================================
+   9 · MODALS
+   ============================================================ */
+var modalRoot=document.getElementById("modal-root");
+function closeModal(){
+  var sc=modalRoot.querySelector(".scrim");
+  if(!sc)return; sc.classList.remove("show");
+  setTimeout(function(){modalRoot.innerHTML=""},260);
+}
+function openSheet(inner){
+  modalRoot.innerHTML='<div class="scrim"><div class="sheet"><div class="grab"></div>'+inner+'</div></div>';
+  var sc=modalRoot.querySelector(".scrim");
+  requestAnimationFrame(function(){sc.classList.add("show")});
+  sc.addEventListener("click",function(e){if(e.target===sc)closeModal()});
+}
+
+/* --- Settings --- */
+function row(icon,title,sub,right,attrs){
+  return '<div class="set-row'+(attrs&&attrs.cls?" "+attrs.cls:"")+'" '+(attrs&&attrs.data?attrs.data:"")+'>'+
+    (icon?'<span class="ico">'+icon+'</span>':'')+
+    '<span class="lab"><b>'+title+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</span>'+
+    (right||'')+'</div>';
+}
+function tgl(on,key){return '<button class="tgl'+(on?" on":"")+'" data-toggle="'+key+'"></button>'}
+function openSettings(){
+  var s=state.settings, u=state.user;
+  var langSeg='<div class="mseg"><button class="'+(s.lang==="de"?"on":"")+'" data-set-lang="de">DE</button><button class="'+(s.lang==="en"?"on":"")+'" data-set-lang="en">EN</button></div>';
+  // theme selector: show every theme the user owns (dark/light are always available)
+  var themeSeg='<div class="mseg mseg-wrap">'+THEMES.filter(function(th){return themeUnlocked(th.id)}).map(function(th){
+    var name=state.settings.lang==="en"?th.en:th.de;
+    return '<button class="'+(s.theme===th.css?"on":"")+'" data-set-theme="'+th.css+'">'+esc(name)+'</button>';
+  }).join("")+'</div>';
+  var unitSeg='<div class="mseg"><button class="'+(s.unit==="m"?"on":"")+'" data-set-unit="m">'+t("s_unit_m")+'</button><button class="'+(s.unit==="i"?"on":"")+'" data-set-unit="i">'+t("s_unit_i")+'</button></div>';
+  var html=''+
+   '<h2>'+t("settings")+'</h2><p class="sub">'+t("settingsSub")+'</p>'+
+   '<div class="grp-label">'+t("grp_general")+'</div><div class="set-group">'+
+     row(IC.globe,t("s_lang"),"",langSeg)+
+     row(IC.palette,t("s_theme"),"",themeSeg)+
+     row(IC.pin,t("s_unit"),"",unitSeg)+
+     row(IC.vibrate,t("s_haptic"),t("s_haptic_s"),tgl(s.haptic,"haptic"))+
+     row(IC.bolt.replace('fill="currentColor"','fill="none" stroke="currentColor" stroke-width="1.7"'),t("s_reduce"),"",tgl(s.reduceMotion,"reduceMotion"))+
+   '</div>'+
+   '<div class="grp-label">'+t("grp_notif")+'</div><div class="set-group">'+
+     row(IC.bell,t("n_daily"),t("n_daily_s"),tgl(s.nDaily,"nDaily"))+
+     row(IC.pin,t("n_near"),"",tgl(s.nNear,"nNear"))+
+     row(IC.user,t("n_social"),"",tgl(s.nSocial,"nSocial"))+
+   '</div>'+
+   '<div class="grp-label">'+t("grp_privacy")+'</div><div class="set-group">'+
+     row(IC.eye,t("p_public"),t("p_public_s"),tgl(s.pPublic,"pPublic"))+
+     row(IC.pin,t("p_loc"),t("p_loc_s"),tgl(s.pLoc,"pLoc"))+
+   '</div>'+
+   '<div class="grp-label">'+t("grp_account")+'</div><div class="set-group">'+
+     row(IC.pencil,t("editProfile"),state.user.name,'',{cls:"tap",data:'data-act="rename"'})+
+     row(IC.diamond,t("a_pro"),state.user.pro?t("proActive"):t("goPro"),'',{cls:"tap",data:'data-act="pro"'})+
+     row(IC.out,t("a_logout"),"",'',{cls:"tap",data:'data-act="logout"'})+
+     row(IC.trash,t("a_delete"),t("a_delete_s"),'',{cls:"tap danger",data:'data-act="delete"'})+
+   '</div>'+
+   '<div style="text-align:center;color:var(--muted-2);font-size:12px;font-family:JetBrains Mono">'+t("about")+'</div>';
+  openSheet(html);
+  wireSettings();
+}
+
+/* --- Pro --- */
+var planPick="yearly";
+function openPro(){
+  var u=state.user;
+  if(u.pro){
+    var html='<h2>'+IC.crown+' '+t("proActive")+'</h2><p class="sub">'+t("proActiveText")+'</p>'+
+      '<ul class="pro-feats">'+
+       [t("proF1"),t("proF2"),t("proF3"),t("proF4"),t("proF5"),t("proF6"),t("proF7")].map(function(f){return '<li>'+IC.check+' '+f+'</li>'}).join("")+
+      '</ul>'+
+      '<button class="btn btn-ghost" data-cancelpro>'+t("cancelPro")+'</button>';
+    openSheet(html); wireProManage(); return;
+  }
+  var feats=[t("proF1"),t("proF2"),t("proF3"),t("proF4"),t("proF5"),t("proF6"),t("proF7")].map(function(f){return '<li>'+IC.check+' '+f+'</li>'}).join("");
+  var html=''+
+   '<h2>'+IC.crown+' '+t("proTitle")+'</h2><p class="sub">'+t("proText")+'</p>'+
+   '<ul class="pro-feats">'+feats+'</ul>'+
+   '<div class="grp-label">'+t("choosePlan")+'</div>'+
+   '<div class="plan'+(planPick==="yearly"?" on":"")+'" data-plan="yearly"><span class="radio"></span>'+
+     '<span class="pinfo"><b>'+t("yearly")+'<span class="tag-save">'+t("save2")+'</span></b><small>29,99 € / '+ (state.settings.lang==="en"?"year":"Jahr") +'</small></span>'+
+     '<span class="price"><b>2,49 €</b><small>/ '+(state.settings.lang==="en"?"mo":"Mon")+'</small></span></div>'+
+   '<div class="plan'+(planPick==="monthly"?" on":"")+'" data-plan="monthly"><span class="radio"></span>'+
+     '<span class="pinfo"><b>'+t("monthly")+'</b><small>'+(state.settings.lang==="en"?"billed monthly":"monatlich kündbar")+'</small></span>'+
+     '<span class="price"><b>3,99 €</b><small>/ '+(state.settings.lang==="en"?"mo":"Mon")+'</small></span></div>'+
+   '<button class="btn btn-primary" style="background:linear-gradient(135deg,var(--gold),#e59616);color:#1a1204;margin-top:8px" data-buypro>'+t("buyNow")+'</button>'+
+   '<p class="sub" style="text-align:center;margin:12px 0 0;font-size:12px">'+t("demoPay")+'</p>';
+  openSheet(html); wirePro();
+}
+
+/* --- rename --- */
+/* --- edit profile: photo, name, bio, city, interests --- */
+function openEditProfile(){
+  var u=state.user;
+  var interestChips=CATS.map(function(c){
+    var on=(u.interests||[]).indexOf(c.id)>=0;
+    return '<button type="button" class="chip'+(on?" on":"")+'" data-ep-interest="'+c.id+'"><span class="cd" style="background:'+c.color+'"></span>'+t("cat_"+c.id)+'</button>';
+  }).join("");
+  var presetTiles=AVATAR_PRESETS.map(function(p){
+    return '<button type="button" class="preset-tile" data-ep-preset="'+p.id+'" style="background:'+p.grad+'">'+p.ico+'</button>';
+  }).join("");
+  var html=''+
+   '<h2>'+t("editProfile")+'</h2><p class="sub"></p>'+
+   '<div style="display:flex;flex-direction:column;align-items:center;margin-bottom:16px">'+
+     '<div class="pfp-ring" style="position:relative;width:80px;height:80px;margin-bottom:10px">'+
+       avatarHTML(u.avatarImg,(u.pro?"linear-gradient(140deg,var(--gold),#e59616)":avColor(u.name)),initials(u.name))+
+     '</div>'+
+     '<input type="file" accept="image/*" id="ep-avatar-input" style="display:none">'+
+     '<button type="button" class="btn btn-ghost" id="ep-avatar-btn" style="width:auto;padding:9px 16px">'+IC.camera+' '+t("changePhoto")+'</button>'+
+     '<div id="ep-avatar-remove-wrap" style="margin-top:8px"></div>'+
+   '</div>'+
+   '<div class="grp-label" style="margin:0 0 8px">'+t("pickAvatar")+'</div>'+
+   '<div class="preset-grid">'+presetTiles+'</div>'+
+   '<div class="field"><label>'+t("newName")+'</label><input id="ep-name" value="'+esc(u.name)+'"></div>'+
+   '<div class="field"><label>'+t("bio")+'</label><input id="ep-bio" placeholder="'+t("bioPh")+'" value="'+esc(u.bio||"")+'"></div>'+
+   '<div class="field"><label>'+t("p_city")+'</label><input id="ep-city" placeholder="'+t("p_cityPh")+'" value="'+esc(u.city||"")+'"></div>'+
+   '<div class="grp-label" style="margin:0 0 8px">'+t("p_interests")+'</div>'+
+   '<div class="chips" style="flex-wrap:wrap;overflow:visible;margin-bottom:16px">'+interestChips+'</div>'+
+   '<button class="btn btn-primary" data-ep-save>'+t("apply")+'</button>';
+  openSheet(html);
+
+  var ring=modalRoot.querySelector(".pfp-ring");
+  var avatarInput=modalRoot.querySelector("#ep-avatar-input");
+  var removeWrap=modalRoot.querySelector("#ep-avatar-remove-wrap");
+  var pendingAvatar=u.avatarImg||null;
+  var localInterests=(u.interests||[]).slice();
+
+  function refreshAvatarPreview(){
+    var old=ring.querySelector(".avatar"); if(old)old.remove();
+    ring.insertAdjacentHTML("beforeend", pendingAvatar
+      ? avatarHTML(pendingAvatar,"","")
+      : avatarHTML(null,(u.pro?"linear-gradient(140deg,var(--gold),#e59616)":avColor(u.name)),initials(u.name)));
+    removeWrap.innerHTML = pendingAvatar
+      ? ('<button type="button" id="ep-avatar-remove" style="color:var(--danger);font-size:12.5px;text-decoration:underline">'+t("removePhoto")+'</button>')
+      : '';
+    var rb=removeWrap.querySelector("#ep-avatar-remove");
+    if(rb)rb.onclick=function(){pendingAvatar=null; refreshAvatarPreview()};
+  }
+  refreshAvatarPreview();
+
+  modalRoot.querySelector("#ep-avatar-btn").onclick=function(){avatarInput.click()};
+  avatarInput.onchange=function(e){
+    var f=e.target.files&&e.target.files[0]; if(!f)return;
+    resizeImageDataUrl(f,256,function(dataUrl){
+      pendingAvatar=dataUrl;
+      refreshAvatarPreview();
+    },function(){
+      toast(t("photoError"));
+    });
+  };
+  function markPreset(){
+    modalRoot.querySelectorAll("[data-ep-preset]").forEach(function(b){
+      var on = pendingAvatar==="preset:"+b.getAttribute("data-ep-preset");
+      b.classList.toggle("on",on);
+    });
+  }
+  modalRoot.querySelectorAll("[data-ep-preset]").forEach(function(b){b.onclick=function(){
+    pendingAvatar="preset:"+b.getAttribute("data-ep-preset");
+    refreshAvatarPreview(); markPreset();
+  }});
+  markPreset();
+  modalRoot.querySelectorAll("[data-ep-interest]").forEach(function(b){b.onclick=function(){
+    var id=b.getAttribute("data-ep-interest"), i=localInterests.indexOf(id);
+    if(i>=0)localInterests.splice(i,1);else localInterests.push(id);
+    b.classList.toggle("on");
+  }});
+  modalRoot.querySelector("[data-ep-save]").onclick=function(){
+    var name=(modalRoot.querySelector("#ep-name").value||"").trim();
+    if(name)u.name=name;
+    u.bio=(modalRoot.querySelector("#ep-bio").value||"").trim();
+    u.city=(modalRoot.querySelector("#ep-city").value||"").trim();
+    u.interests=localInterests;
+    u.avatarImg=pendingAvatar;
+    persist(); closeModal(); renderApp(); toast(t("profileUpdated"));
+  };
+}
+
+/* --- quest completion: photo + optional question + AI check --- */
+function openVerifySheet(id,ctx){
+  var q=findQuest(id,ctx); if(!q)return;
+  var question=qQuestion(q);
+  var vphoto=null, vresult=null, vbusy=false, vanswer="";
+
+  var skeleton=''+
+   '<h2>'+esc(qtext(q,"t"))+'</h2>'+
+   '<p class="sub">'+t("verifySub")+'</p>'+
+   '<input type="file" accept="image/*" capture="environment" id="verify-cam-input" style="display:none">'+
+   '<input type="file" accept="image/*" id="verify-up-input" style="display:none">'+
+   '<div id="verify-photo"></div>'+
+   '<div style="display:flex;gap:10px;margin-bottom:14px">'+
+     '<button type="button" class="btn btn-ghost" id="verify-cam-btn" style="flex:1">'+IC.camera+' '+t("takePhoto")+'</button>'+
+     '<button type="button" class="btn btn-ghost" id="verify-up-btn" style="flex:1">'+IC.image+' '+t("uploadPhoto")+'</button>'+
+   '</div>'+
+   (question?('<div class="field"><label>'+esc(question)+'</label><input type="text" id="verify-answer" placeholder="'+t("yourAnswer")+'"></div>'):'')+
+   '<div id="verify-result"></div>'+
+   '<button class="btn btn-primary" id="verify-check-btn">'+IC.bolt+' '+t("aiCheck")+'</button>'+
+   '<button class="btn" id="verify-done-btn" style="margin-top:8px;background:linear-gradient(135deg,var(--ok),#2f8f66);color:#04140c">'+IC.check+' '+t("finishQuest")+'</button>'+
+   '<button class="btn btn-ghost" id="verify-cancel-btn" style="margin-top:8px">'+t("cancel")+'</button>';
+  openSheet(skeleton);
+
+  var camInput=modalRoot.querySelector("#verify-cam-input");
+  var upInput=modalRoot.querySelector("#verify-up-input");
+  var ansInp=modalRoot.querySelector("#verify-answer");
+  var checkBtn=modalRoot.querySelector("#verify-check-btn");
+  var doneBtn=modalRoot.querySelector("#verify-done-btn");
+  var photoBox=modalRoot.querySelector("#verify-photo");
+  var resultBox=modalRoot.querySelector("#verify-result");
+
+  function renderPhoto(){
+    photoBox.innerHTML=vphoto?('<img src="'+vphoto+'" style="width:100%;max-height:220px;object-fit:cover;border-radius:14px;margin-bottom:12px;border:1px solid var(--line)">'):'';
+  }
+  function renderResult(){
+    if(vbusy){
+      resultBox.innerHTML='<div class="empty" style="padding:16px 0"><div class="big">🤖</div>'+t("aiAnalyzing")+'</div>';
+      return;
+    }
+    if(!vresult){resultBox.innerHTML='';return}
+    var guessLine='';
+    if(question){
+      var guess=vresult.preds[0]?vresult.preds[0].className.split(",")[0]:"";
+      var typed=(vanswer||"").trim().toLowerCase();
+      var guessMatch=typed&&guess&&(guess.toLowerCase().indexOf(typed)>=0||typed.indexOf(guess.toLowerCase())>=0);
+      guessLine='<div style="font-size:12.5px;margin-top:8px">'+t("aiGuess")+': <b>'+esc(guess)+'</b> '+(guessMatch?"✅":"")+'</div>';
+    }
+    resultBox.innerHTML='<div style="background:var(--surface-2);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:6px">'+
+      '<div style="font-weight:700;margin-bottom:8px;color:'+(vresult.match?"var(--ok)":"var(--gold)")+'">'+(vresult.match?("✅ "+t("aiMatch")):("🤔 "+t("aiNoMatch")))+'</div>'+
+      '<div style="font-size:12.5px;color:var(--muted);line-height:1.6">'+
+        vresult.preds.map(function(p){return esc(p.className.split(",")[0])+" · "+Math.round(p.probability*100)+"%"}).join("<br>")+
+      '</div>'+guessLine+
+      '</div>'+
+      '<p class="sub" style="font-size:11.5px;margin:6px 0 14px">'+t("aiHint")+'</p>';
+  }
+  function refreshButtons(){
+    var canCheck=!!vphoto&&!vbusy;
+    var canFinish=!!vphoto&&(!question||vanswer.trim().length>0);
+    checkBtn.disabled=!canCheck; checkBtn.style.opacity=canCheck?"1":".5";
+    doneBtn.disabled=!canFinish; doneBtn.style.opacity=canFinish?"1":".5";
+  }
+
+  function onFile(e){
+    var f=e.target.files&&e.target.files[0]; if(!f)return;
+    var reader=new FileReader();
+    reader.onload=function(){vphoto=reader.result;vresult=null;renderPhoto();renderResult();refreshButtons()};
+    reader.readAsDataURL(f);
+  }
+  camInput.onchange=onFile; upInput.onchange=onFile;
+  modalRoot.querySelector("#verify-cam-btn").onclick=function(){camInput.click()};
+  modalRoot.querySelector("#verify-up-btn").onclick=function(){upInput.click()};
+  if(ansInp)ansInp.oninput=function(){vanswer=ansInp.value;refreshButtons()};
+
+  checkBtn.onclick=function(){
+    if(!vphoto||vbusy)return;
+    vbusy=true; renderResult(); refreshButtons();
+    classifyImage(vphoto,q.cat).then(function(res){
+      vbusy=false; vresult=res; renderResult(); refreshButtons();
+    }).catch(function(){
+      vbusy=false; toast(t("aiError")); renderResult(); refreshButtons();
+    });
+  };
+  doneBtn.onclick=function(){
+    if(doneBtn.disabled)return;
+    closeModal(); completeQuest(q.id,ctx);
+  };
+  modalRoot.querySelector("#verify-cancel-btn").onclick=closeModal;
+
+  renderPhoto(); renderResult(); refreshButtons();
+}
+
+/* --- confirm delete --- */
+function openConfirm(title,msg,confirmLabel,onYes,danger){
+  var html='<h2>'+title+'</h2><p class="sub">'+msg+'</p>'+
+    '<button class="btn '+(danger?'btn-primary" style="background:var(--danger)':'btn-primary')+'" data-yes>'+confirmLabel+'</button>'+
+    '<button class="btn btn-ghost" style="margin-top:8px" data-no>'+t("cancel")+'</button>';
+  openSheet(html);
+  modalRoot.querySelector("[data-yes]").onclick=onYes;
+  modalRoot.querySelector("[data-no]").onclick=closeModal;
+}
+
+/* --- groups: create / join --- */
+var groupVisPick="public";
+function openCreateGroupSheet(){
+  groupVisPick="public";
+  var html=''+
+   '<h2>'+t("createGroup")+'</h2><p class="sub"></p>'+
+   '<div class="field"><label>'+t("groupName")+'</label><input id="cg-name" placeholder="'+t("groupNamePh")+'"></div>'+
+   '<div class="field"><label>'+t("groupVisibility")+'</label>'+
+     '<div class="mseg"><button type="button" class="on" data-cg-vis="public">'+t("groupPublic")+'</button>'+
+     '<button type="button" data-cg-vis="private">'+t("groupPrivate")+'</button></div>'+
+   '</div>'+
+   '<button class="btn btn-primary" data-cg-save>'+t("createGroup")+'</button>';
+  openSheet(html);
+  var inp=modalRoot.querySelector("#cg-name"); if(inp)inp.focus();
+  modalRoot.querySelectorAll("[data-cg-vis]").forEach(function(b){b.onclick=function(){
+    groupVisPick=b.getAttribute("data-cg-vis");
+    modalRoot.querySelectorAll("[data-cg-vis]").forEach(function(x){x.classList.remove("on")});
+    b.classList.add("on");
+  }});
+  modalRoot.querySelector("[data-cg-save]").onclick=function(){
+    var name=(modalRoot.querySelector("#cg-name").value||"").trim();
+    if(!name){inp.focus();return}
+    var g=createGroup(name,groupVisPick==="public");
+    closeModal(); rerenderBody();
+    toast(t("groupCreated")+" · "+g.code,"👥");
+  };
+}
+function openJoinGroupSheet(){
+  var html=''+
+   '<h2>'+t("joinGroup")+'</h2><p class="sub">'+t("joinGroupSub")+'</p>'+
+   '<div class="field"><label>'+t("groupCode")+'</label><input id="jg-code" placeholder="ABC123" style="text-transform:uppercase"></div>'+
+   '<button class="btn btn-primary" data-jg-save>'+t("joinGroup")+'</button>';
+  openSheet(html);
+  var inp=modalRoot.querySelector("#jg-code"); if(inp)inp.focus();
+  modalRoot.querySelector("[data-jg-save]").onclick=function(){
+    var code=(modalRoot.querySelector("#jg-code").value||"").trim();
+    if(!code)return;
+    var g=joinGroup(code);
+    if(!g){toast(t("groupNotFound"));return}
+    closeModal(); rerenderBody();
+    toast(t("groupJoined")+": "+g.name,"👥");
+  };
+}
+
+/* ============================================================
+   10 · ACTIONS
+   ============================================================ */
+function findQuest(id,ctx){
+  var arr = ctx==="mine" ? state.user.custom : state.user.quests;
+  for(var i=0;i<arr.length;i++)if(arr[i].id===id)return arr[i];
+  return null;
+}
+function acceptQuest(id,ctx){var q=findQuest(id,ctx);if(q){q.state="active";buzz(12);persist();rerenderBody()}}
+function dropQuest(id,ctx){var q=findQuest(id,ctx);if(q){q.state="open";persist();rerenderBody()}}
+function completeQuest(id,ctx){
+  var q=findQuest(id,ctx); if(!q)return;
+  var u=state.user, before=levelInfo(u.xp), beforeBadges=earnedBadges(u);
+  var xpMult=1+petBonus("xp"), coinMult=1+petBonus("coin"), boosted=false;
+  if(u.items&&u.items.xpBoost>0){xpMult*=2; u.items.xpBoost--; boosted=true}
+  if(u.items&&u.items.coinBoost>0){coinMult*=2; u.items.coinBoost--; boosted=true}
+  if(u.items&&u.items.megaXp>0){xpMult*=3; u.items.megaXp--; boosted=true}
+  if(u.items&&u.items.megaCoin>0){coinMult*=3; u.items.megaCoin--; boosted=true}
+  if(u.items&&u.items.doubleBoost>0){xpMult*=2; coinMult*=2; u.items.doubleBoost--; boosted=true}
+  var xp=Math.round(rar(q.rar).xp*xpMult);
+  var coins=Math.round((COINS[q.rar]||5)*coinMult);
+  u.xp+=xp; u.coins=(u.coins||0)+coins; u.rarHits[q.rar]=(u.rarHits[q.rar]||0)+1;
+  u.completed.push({title:qtext(q,"t"),xp:xp,coins:coins,rar:q.rar,at:Date.now()});
+  // remove from list (nearby) or reset (custom stays as reusable? -> mark open)
+  if(ctx==="mine"){q.state="open"}
+  else{u.quests=u.quests.filter(function(x){return x.id!==id})}
+  buzz([16,40,24]);
+  persist();
+  var after=levelInfo(u.xp), afterBadges=earnedBadges(u);
+  rerenderBody(); updateXPChip();
+  if(after.level>before.level){ toast(t("levelUp")+" "+after.level,"LVL"); }
+  else if(afterBadges.length>beforeBadges.length){ toast(t("newBadge"),"★"); }
+  else { toast("+"+xp+" XP · +"+coins+" 🪙"+(boosted?" ⚡":""),"+"+xp); }
+}
+function toggleFollow(id){
+  var u=state.user,i=u.following.indexOf(id);
+  if(i>=0)u.following.splice(i,1);else{u.following.push(id);buzz(10)}
+  persist(); rerenderBody();
+}
+function saveCustomQuest(){
+  var u=state.user;
+  var title=(document.getElementById("q-title").value||"").trim();
+  var desc=(document.getElementById("q-desc").value||"").trim();
+  var c=document.getElementById("q-cat").value;
+  var d=parseInt(document.getElementById("q-dist").value,10)||100;
+  var rSel=document.querySelector(".rarity-pick .rp.on");
+  var r=rSel?rSel.getAttribute("data-rar"):"uncommon";
+  var question=(document.getElementById("q-question").value||"").trim();
+  if(!title){document.getElementById("q-title").focus();return}
+  var q={id:"c"+Date.now(),cat:c,rar:r,dist:d,state:"open",
+    t_de:title,t_en:title,d_de:desc||title,d_en:desc||title};
+  if(question){q.q_de=question;q.q_en=question}
+  u.custom.unshift(q); u.quests.unshift(q); u.created++;
+  buzz(14); persist(); rerenderBody(); toast(t("saved"),"+");
+}
+function buyPro(){
+  state.user.pro=true;
+  // unlock: nothing else needed, legendary auto-shows
+  buzz([20,60,30]); persist(); closeModal(); renderApp(); toast(t("proThanks"),"PRO");
+}
+function cancelPro(){state.user.pro=false;persist();closeModal();renderApp();toast(t("proCancelled"))}
+
+function buyPet(id){
+  var p=pet(id); if(!p)return;
+  var u=state.user;
+  if(p.pro && !u.pro){openPro();return}
+  if((u.pets||[]).indexOf(id)>=0)return;
+  var price=shopPrice(p.price);
+  if((u.coins||0)<price){toast(t("notEnoughCoins"));return}
+  confirmSpend(price,(p.nm||(state.settings.lang==="en"?p.en:p.de)),p.ico,function(){
+    u.coins-=price;
+    if(!u.pets)u.pets=[];
+    u.pets.push(id);
+    u.activePet=id;
+    buzz(16); persist(); rerenderBody(); updateXPChip();
+    toast(t("petBought"),p.ico);
+  });
+}
+function equipPet(id){
+  var u=state.user;
+  if((u.pets||[]).indexOf(id)<0)return;
+  u.activePet = u.activePet===id ? null : id;
+  persist(); rerenderBody();
+}
+
+function logout(){store.del(SESS_KEY);state.user=null;renderAuth()}
+function deleteAccount(){
+  var acc=loadAccounts(); delete acc[state.user.email]; saveAccounts(acc);
+  store.del(SESS_KEY); state.user=null; closeModal(); renderAuth(); toast(t("accDeleted"));
+}
+
+/* ============================================================
+   11 · WIRING
+   ============================================================ */
+function rerenderBody(){
+  var sb=document.getElementById("screen-body"); if(!sb){renderApp();return}
+  var b;
+  if(current==="quests")b=screenQuests();
+  else if(current==="board")b=screenBoard();
+  else if(current==="shop")b=screenShop();
+  else if(current==="events")b=screenEvents();
+  else if(current==="groups")b=screenGroups();
+  else if(current==="rank")b=screenRank();
+  else b=screenProfile();
+  sb.innerHTML=b+appFooterHTML();
+  wireApp();
+}
+function updateXPChip(){
+  var c=app.querySelector(".tb-xp"); if(c)c.innerHTML='<span class="dot"></span>'+state.user.xp;
+  var cc=app.querySelector(".tb-coins"); if(cc)cc.innerHTML='<span class="tb-ico">🪙</span>'+(state.user.coins||0);
+  var sub=app.querySelector(".tb-sub"); if(sub)sub.textContent=t("lvl")+" "+levelInfo(state.user.xp).level;
+}
+
+/* ---------- client-side AI photo check (TensorFlow.js MobileNet) ---------- */
+var mobilenetModel=null, mobilenetLoading=null;
+function loadMobilenet(){
+  if(mobilenetModel)return Promise.resolve(mobilenetModel);
+  if(mobilenetLoading)return mobilenetLoading;
+  if(typeof mobilenet==="undefined")return Promise.reject(new Error("model script not loaded"));
+  mobilenetLoading=mobilenet.load().then(function(m){mobilenetModel=m;return m});
+  return mobilenetLoading;
+}
+function classifyImage(dataUrl,catId){
+  return loadMobilenet().then(function(model){
+    return new Promise(function(resolve,reject){
+      var img=new Image();
+      img.onload=function(){
+        model.classify(img,5).then(function(preds){
+          var kws=CAT_KEYWORDS[catId]||[];
+          var match=preds.some(function(p){
+            var name=p.className.toLowerCase();
+            return kws.some(function(k){return name.indexOf(k)>=0});
+          });
+          resolve({match:match,preds:preds});
+        },reject);
+      };
+      img.onerror=function(){reject(new Error("image load failed"))};
+      img.src=dataUrl;
+    });
+  });
+}
+
+function initLocationMap(){
+  var el=document.getElementById("loc-map");
+  if(!el||typeof L==="undefined")return;
+  if(profileMap){try{profileMap.remove()}catch(e){}profileMap=null;profileMarker=null}
+  profileMap=L.map(el,{attributionControl:true,zoomControl:true}).setView([20,0],2);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    maxZoom:18, attribution:'&copy; OpenStreetMap'
+  }).addTo(profileMap);
+  var btn=document.getElementById("loc-btn");
+  if(btn)btn.onclick=locateDevice;
+}
+function locateDevice(){
+  var btn=document.getElementById("loc-btn");
+  if(!navigator.geolocation){toast(t("locNoSupport"));return}
+  if(btn){btn.disabled=true;btn.textContent=t("locating")}
+  navigator.geolocation.getCurrentPosition(function(pos){
+    var lat=pos.coords.latitude, lng=pos.coords.longitude;
+    if(profileMap){
+      profileMap.setView([lat,lng],13);
+      if(profileMarker)profileMap.removeLayer(profileMarker);
+      profileMarker=L.marker([lat,lng]).addTo(profileMap);
+    }
+    if(btn){btn.disabled=false;btn.innerHTML=IC.pin+' '+t("locBtn")}
+  },function(){
+    toast(t("locDenied"));
+    if(btn){btn.disabled=false;btn.innerHTML=IC.pin+' '+t("locBtn")}
+  },{enableHighAccuracy:true,timeout:10000});
+}
+
+var questsMap=null, questsMarkersLayer=null;
+function initQuestsMap(){
+  var el=document.getElementById("quests-map");
+  if(!el||typeof L==="undefined")return;
+  if(questsMap){try{questsMap.remove()}catch(e){}questsMap=null;questsMarkersLayer=null}
+  questsMap=L.map(el,{attributionControl:true,zoomControl:true}).setView([20,0],2);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    maxZoom:18, attribution:'&copy; OpenStreetMap'
+  }).addTo(questsMap);
+  var btn=document.getElementById("quests-map-btn");
+  if(btn)btn.onclick=locateForQuestsMap;
+}
+// deterministic pseudo-position for a pin: direction from the id, distance from dist (meters)
+function seededOffset(id,dist,lat,lng){
+  var seed=0; for(var i=0;i<String(id).length;i++)seed+=String(id).charCodeAt(i)*(i+1);
+  var angle=(seed%360)*Math.PI/180;
+  var degOffset=Math.min(dist,4000)/111320;
+  return [lat+Math.cos(angle)*degOffset, lng+Math.sin(angle)*degOffset/Math.cos(lat*Math.PI/180)];
+}
+function questPinPos(q,lat,lng){return seededOffset(q.id,q.dist,lat,lng)}
+function locateForQuestsMap(){
+  var btn=document.getElementById("quests-map-btn");
+  if(!navigator.geolocation){toast(t("locNoSupport"));return}
+  if(btn){btn.disabled=true;btn.textContent=t("locating")}
+  navigator.geolocation.getCurrentPosition(function(pos){
+    var lat=pos.coords.latitude, lng=pos.coords.longitude;
+    if(questsMap){
+      questsMap.setView([lat,lng],13);
+      if(questsMarkersLayer)questsMap.removeLayer(questsMarkersLayer);
+      questsMarkersLayer=L.layerGroup().addTo(questsMap);
+      L.circleMarker([lat,lng],{radius:8,color:"#7C6BFF",fillColor:"#7C6BFF",fillOpacity:.9,weight:2})
+        .addTo(questsMarkersLayer).bindPopup(t("youAreHere"));
+      (state._questMapList||[]).forEach(function(q){
+        var p=questPinPos(q,lat,lng), color=rarColor(q.rar);
+        L.circleMarker(p,{radius:7,color:color,fillColor:color,fillOpacity:.85,weight:2})
+          .addTo(questsMarkersLayer)
+          .bindPopup("<b>"+esc(qtext(q,"t"))+"</b><br>"+fmtDist(q.dist)+" "+t("away"));
+      });
+    }
+    if(btn){btn.disabled=false;btn.innerHTML=IC.pin+' '+t("locBtn")}
+  },function(){
+    toast(t("locDenied"));
+    if(btn){btn.disabled=false;btn.innerHTML=IC.pin+' '+t("locBtn")}
+  },{enableHighAccuracy:true,timeout:10000});
+}
+
+var eventsMap=null, eventsMarkersLayer=null;
+function initEventsMap(){
+  var el=document.getElementById("events-map");
+  if(!el||typeof L==="undefined")return;
+  if(eventsMap){try{eventsMap.remove()}catch(e){}eventsMap=null;eventsMarkersLayer=null}
+  eventsMap=L.map(el,{attributionControl:true,zoomControl:true}).setView([20,0],2);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    maxZoom:18, attribution:'&copy; OpenStreetMap'
+  }).addTo(eventsMap);
+  var btn=document.getElementById("events-map-btn");
+  if(btn)btn.onclick=fetchLocationEvents;
+  var rf=document.getElementById("events-refresh");
+  if(rf)rf.onclick=fetchLocationEvents;
+  // if we already know the user's location, re-drop today's markers
+  if(state._eventCoords)placeEventMarkers(state._eventCoords[0],state._eventCoords[1]);
+}
+// place "you are here" + today's event markers on the (already initialised) events map
+function placeEventMarkers(lat,lng){
+  if(!eventsMap)return;
+  eventsMap.setView([lat,lng],13);
+  if(eventsMarkersLayer)eventsMap.removeLayer(eventsMarkersLayer);
+  eventsMarkersLayer=L.layerGroup().addTo(eventsMap);
+  L.circleMarker([lat,lng],{radius:8,color:"#7C6BFF",fillColor:"#7C6BFF",fillOpacity:.9,weight:2})
+    .addTo(eventsMarkersLayer).bindPopup(t("youAreHere"));
+  currentEvents().forEach(function(e){
+    var p=seededOffset(e.id,e.dist,lat,lng);
+    L.circleMarker(p,{radius:7,color:"#35D6C6",fillColor:"#35D6C6",fillOpacity:.85,weight:2})
+      .addTo(eventsMarkersLayer)
+      .on("click",function(){openEventDetail(e.id)});
+  });
+}
+
+function wireCardExpand(){
+  app.querySelectorAll(".qcard").forEach(function(card){
+    card.addEventListener("click",function(e){
+      if(e.target.closest("button,.lockmask"))return;
+      card.classList.add("expanded");
+    });
+    card.addEventListener("dblclick",function(e){
+      card.classList.remove("expanded");
+    });
+  });
+}
+function setupTilt(){
+  if(state.settings.reduceMotion)return;
+  var cards=app.querySelectorAll("[data-tilt]");
+  cards.forEach(function(card){
+    card.addEventListener("pointermove",function(e){
+      var r=card.getBoundingClientRect();
+      var px=(e.clientX-r.left)/r.width-0.5, py=(e.clientY-r.top)/r.height-0.5;
+      card.style.transform="perspective(700px) rotateY("+(px*5)+"deg) rotateX("+(-py*5)+"deg)";
+    });
+    card.addEventListener("pointerleave",function(){card.style.transform=""});
+  });
+}
+
+/* ---------- Tinder-style swipe card stack (Quests screen) ---------- */
+function swipeGoNext(){state._swipeIndex++;rerenderBody()}
+function swipeGoPrev(){state._swipeIndex--;rerenderBody()}
+function wireSwipeCard(){
+  var card=document.getElementById("swipe-card");
+  if(!card)return;
+  var inner=card.querySelector(".qcard"); if(inner)inner.removeAttribute("data-tilt");
+  var startX=0, dx=0, dragging=false;
+  card.addEventListener("pointerdown",function(e){
+    dragging=true; dx=0; startX=e.clientX;
+    card.setPointerCapture(e.pointerId);
+    card.style.transition="none";
+  });
+  card.addEventListener("pointermove",function(e){
+    if(!dragging)return;
+    dx=e.clientX-startX;
+    card.style.transform="translateX("+dx+"px) rotate("+(dx/18)+"deg)";
+    card.style.opacity=String(1-Math.min(Math.abs(dx)/400,0.5));
+  });
+  function release(){
+    if(!dragging)return;
+    dragging=false;
+    card.style.transition="transform .3s ease, opacity .3s ease";
+    var threshold=90;
+    if(Math.abs(dx)>threshold){
+      var dir=dx<0?1:-1; // dragged left -> next, dragged right -> previous
+      var canGo = dir>0 ? state._swipeIndex<(state._questMapList||[]).length-1 : state._swipeIndex>0;
+      if(canGo){
+        card.style.transform="translateX("+(dx<0?-700:700)+"px) rotate("+(dx<0?-24:24)+"deg)";
+        card.style.opacity="0";
+        setTimeout(function(){dir>0?swipeGoNext():swipeGoPrev()},180);
+        return;
+      }
+    }
+    card.style.transform="translateX(0) rotate(0)";
+    card.style.opacity="1";
+  }
+  card.addEventListener("pointerup",release);
+  card.addEventListener("pointercancel",release);
+}
+
+function wireApp(){
+  // tabs
+  app.querySelectorAll("[data-tab]").forEach(function(b){b.onclick=function(){current=b.getAttribute("data-tab");state._search="";renderApp()}});
+  // open modals
+  app.querySelectorAll("[data-open]").forEach(function(b){b.onclick=function(){var w=b.getAttribute("data-open");if(w==="settings")openSettings();else if(w==="pro")openPro()}});
+  // category filter
+  app.querySelectorAll("[data-cat]").forEach(function(b){b.onclick=function(){state._catFilter=b.getAttribute("data-cat");rerenderBody()}});
+  // reload
+  var rl=app.querySelector("[data-reload]"); if(rl)rl.onclick=function(){
+    // reset open (non-active) quests distances + refill any completed
+    var u=state.user, active=u.quests.filter(function(q){return q.state==="active"});
+    var fresh=makeNearbyQuests().filter(function(q){return !active.some(function(a){return a.id===q.id})});
+    u.quests=active.concat(fresh); persist(); rerenderBody(); toast(t("refresh"));
+  };
+  // quest actions
+  app.querySelectorAll("[data-accept]").forEach(function(b){b.onclick=function(){acceptQuest(b.getAttribute("data-accept"),b.getAttribute("data-ctx"))}});
+  app.querySelectorAll("[data-complete]").forEach(function(b){b.onclick=function(){openVerifySheet(b.getAttribute("data-complete"),b.getAttribute("data-ctx"))}});
+  app.querySelectorAll("[data-drop]").forEach(function(b){b.onclick=function(){dropQuest(b.getAttribute("data-drop"),b.getAttribute("data-ctx"))}});
+  // board form
+  var sq=app.querySelector("[data-savequest]"); if(sq)sq.onclick=saveCustomQuest;
+  app.querySelectorAll(".rarity-pick .rp").forEach(function(b){b.onclick=function(){
+    app.querySelectorAll(".rarity-pick .rp").forEach(function(x){x.classList.remove("on")});b.classList.add("on");
+  }});
+  // follow
+  app.querySelectorAll("[data-follow]").forEach(function(b){b.onclick=function(e){e.stopPropagation();toggleFollow(b.getAttribute("data-follow"))}});
+  // search
+  var s=app.querySelector("#lb-search"); if(s)s.oninput=function(){state._search=s.value;var l=document.getElementById("lb-list");if(l){l.innerHTML=leaderboardRows();l.querySelectorAll("[data-follow]").forEach(function(b){b.onclick=function(e){e.stopPropagation();toggleFollow(b.getAttribute("data-follow"))}});l.querySelectorAll("[data-view-user]").forEach(function(b){b.onclick=function(){openUserProfile(b.getAttribute("data-view-user"))}})}};
+  // shop
+  app.querySelectorAll("[data-buy-pet]").forEach(function(b){b.onclick=function(){buyPet(b.getAttribute("data-buy-pet"))}});
+  app.querySelectorAll("[data-equip-pet]").forEach(function(b){b.onclick=function(){equipPet(b.getAttribute("data-equip-pet"))}});
+  app.querySelectorAll("[data-buy-item]").forEach(function(b){b.onclick=function(){buyItem(b.getAttribute("data-buy-item"))}});
+  app.querySelectorAll("[data-buy-theme]").forEach(function(b){b.onclick=function(){buyTheme(b.getAttribute("data-buy-theme"))}});
+  app.querySelectorAll("[data-use-theme]").forEach(function(b){b.onclick=function(){state.settings.theme=findTheme(b.getAttribute("data-use-theme")).css;persist();applyEnv();rerenderBody();toast(t("settingsSaved"))}});
+  var dth=app.querySelector("[data-deactivate-theme]"); if(dth)dth.onclick=deactivateTheme;
+  app.querySelectorAll("[data-buy-banner]").forEach(function(b){b.onclick=function(){buyBanner(b.getAttribute("data-buy-banner"))}});
+  app.querySelectorAll("[data-equip-banner]").forEach(function(b){b.onclick=function(){equipBanner(b.getAttribute("data-equip-banner"))}});
+  app.querySelectorAll("[data-buy-crest]").forEach(function(b){b.onclick=function(){buyCrest(b.getAttribute("data-buy-crest"))}});
+  app.querySelectorAll("[data-equip-crest]").forEach(function(b){b.onclick=function(){equipCrest(b.getAttribute("data-equip-crest"))}});
+  app.querySelectorAll("[data-claim-ach]").forEach(function(b){b.onclick=function(){claimAchievement(b.getAttribute("data-claim-ach"))}});
+  app.querySelectorAll("[data-view-user]").forEach(function(b){b.onclick=function(e){e.stopPropagation();openUserProfile(b.getAttribute("data-view-user"))}});
+  app.querySelectorAll("[data-buy-coins]").forEach(function(b){b.onclick=openCoinShop});
+  // groups
+  var cgBtn=app.querySelector("[data-open-creategroup]"); if(cgBtn)cgBtn.onclick=openCreateGroupSheet;
+  var jgBtn=app.querySelector("[data-open-joingroup]"); if(jgBtn)jgBtn.onclick=openJoinGroupSheet;
+  app.querySelectorAll("[data-leave-group]").forEach(function(b){b.onclick=function(){leaveGroup(b.getAttribute("data-leave-group"));rerenderBody()}});
+  app.querySelectorAll("[data-join-group]").forEach(function(b){b.onclick=function(){
+    var g=joinGroup(b.getAttribute("data-join-group"));
+    if(g){rerenderBody();toast(t("groupJoined")+": "+g.name,"👥")}
+  }});
+  // events
+  app.querySelectorAll("[data-event-row]").forEach(function(b){b.onclick=function(){openEventDetail(b.getAttribute("data-event-row"))}});
+  // edit profile
+  var epBtn=app.querySelector("[data-open-editprofile]"); if(epBtn)epBtn.onclick=openEditProfile;
+  // footer: impressum
+  var imp=app.querySelector("[data-open-impressum]"); if(imp)imp.onclick=openImpressum;
+  // quest swipe mode
+  var swBtn=app.querySelector("[data-toggle-swipe]"); if(swBtn)swBtn.onclick=function(){state._swipeMode=!state._swipeMode;state._swipeIndex=0;rerenderBody()};
+  var spPrev=app.querySelector("[data-swipe-prev]"); if(spPrev)spPrev.onclick=function(){if(!spPrev.disabled)swipeGoPrev()};
+  var spNext=app.querySelector("[data-swipe-next]"); if(spNext)spNext.onclick=function(){if(!spNext.disabled)swipeGoNext()};
+  if(current==="quests"&&state._swipeMode)wireSwipeCard();
+  if(current==="profile")initLocationMap();
+  if(current==="quests")initQuestsMap();
+  if(current==="events"){
+    initEventsMap();
+    // auto-resolve the user's city + today's events on first visit if location sharing is on
+    if(!state._eventCity && state.settings.pLoc && !eventsFetching)fetchLocationEvents();
+  }
+  setupTilt();
+  wireCardExpand();
+}
+
+function wireAuth(){
+  app.querySelectorAll("[data-mode]").forEach(function(b){b.onclick=function(){authMode=b.getAttribute("data-mode");renderAuth()}});
+  var lang=app.querySelector("[data-lang]"); if(lang)lang.onclick=function(){state.settings.lang=state.settings.lang==="de"?"en":"de";persist();renderAuth()};
+  var go=app.querySelector("[data-auth]"); if(go)go.onclick=doAuth;
+  app.querySelectorAll(".auth input").forEach(function(inp){inp.addEventListener("keydown",function(e){if(e.key==="Enter")doAuth()})});
+  setupTilt();
+}
+function doAuth(){
+  var err=document.getElementById("a-err");
+  var email=(document.getElementById("a-email").value||"").trim().toLowerCase();
+  var pw=(document.getElementById("a-pw").value||"");
+  var acc=loadAccounts();
+  if(authMode==="register"){
+    var name=(document.getElementById("a-name").value||"").trim();
+    if(!name||!email||!pw){err.textContent=t("errAll");return}
+    if(pw.length<4){err.textContent=t("errPw");return}
+    if(acc[email]){err.textContent=t("errEmail");return}
+    var u=newUser(name,email,pw); acc[email]=u; saveAccounts(acc);
+    state.user=u; store.set(SESS_KEY,email); persist();
+    current="quests"; renderApp(); toast(t("welcome")+", "+name+"!","★");
+  }else{
+    if(!email||!pw){err.textContent=t("errAll");return}
+    var u2=acc[email];
+    if(!u2||u2.pw!==pw){err.textContent=t("errNoUser");return}
+    // migrate any missing fields
+    u2=Object.assign(newUser(u2.name,u2.email,u2.pw),u2);
+    if(!u2.quests||!u2.quests.length)u2.quests=makeNearbyQuests();
+    state.user=u2; store.set(SESS_KEY,email); persist();
+    current="quests"; renderApp(); toast(t("welcome")+", "+u2.name+"!","★");
+  }
+}
+
+function wireSettings(){
+  var m=modalRoot;
+  m.querySelectorAll("[data-set-lang]").forEach(function(b){b.onclick=function(){state.settings.lang=b.getAttribute("data-set-lang");persist();openSettings();renderApp();toast(t("settingsSaved"))}});
+  m.querySelectorAll("[data-set-theme]").forEach(function(b){b.onclick=function(){state.settings.theme=b.getAttribute("data-set-theme");persist();applyEnv();openSettings();renderApp();toast(t("settingsSaved"))}});
+  m.querySelectorAll("[data-set-unit]").forEach(function(b){b.onclick=function(){state.settings.unit=b.getAttribute("data-set-unit");persist();openSettings();renderApp();toast(t("settingsSaved"))}});
+  m.querySelectorAll("[data-toggle]").forEach(function(b){b.onclick=function(){var k=b.getAttribute("data-toggle");state.settings[k]=!state.settings[k];persist();b.classList.toggle("on");if(k==="reduceMotion")applyEnv();toast(t("settingsSaved"))}});
+  m.querySelectorAll("[data-act]").forEach(function(b){b.onclick=function(){
+    var a=b.getAttribute("data-act");
+    if(a==="rename")openEditProfile();
+    else if(a==="pro")openPro();
+    else if(a==="logout")openConfirm(t("a_logout"),t("confirmLogout"),t("a_logout"),function(){closeModal();logout()});
+    else if(a==="delete")openConfirm(t("a_delete"),t("confirmDelete"),t("yesDelete"),deleteAccount,true);
+  }});
+}
+function wirePro(){
+  modalRoot.querySelectorAll("[data-plan]").forEach(function(b){b.onclick=function(){planPick=b.getAttribute("data-plan");openPro()}});
+  var buy=modalRoot.querySelector("[data-buypro]"); if(buy)buy.onclick=buyPro;
+}
+function wireProManage(){var c=modalRoot.querySelector("[data-cancelpro]");if(c)c.onclick=cancelPro}
+
+/* ============================================================
+   12 · BOOT
+   ============================================================ */
+function boot(){
+  var settings=defaultSettings();
+  try{var raw=store.get("sq_settings_v1");if(raw)settings=Object.assign(settings,JSON.parse(raw))}catch(e){}
+  state={user:null,settings:settings,_catFilter:"all",_search:"",_swipeMode:false,_swipeIndex:0};
+  var sess=store.get(SESS_KEY);
+  if(sess){
+    var acc=loadAccounts(), u=acc[sess];
+    if(u){
+      u=Object.assign(newUser(u.name,u.email,u.pw),u);
+      if(!u.quests||!u.quests.length)u.quests=makeNearbyQuests();
+      state.user=u; renderApp(); return;
+    }
+  }
+  renderAuth();
+}
+boot();
+})();
+</script>
+<script>
+if("serviceWorker" in navigator){
+  window.addEventListener("load",function(){
+    navigator.serviceWorker.register("./sw.js").catch(function(){});
+  });
+}
+</script>
+</body>
+</html>
